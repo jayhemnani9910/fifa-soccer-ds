@@ -181,40 +181,45 @@ class TestAtomicFileWriter:
         assert len(temp_files) == 0
 
     def test_concurrent_atomic_writes(self):
-        """Test concurrent atomic writes to same file."""
+        """Concurrent writers never expose a partial file and all of them succeed."""
+        self.target_file.write_text(json.dumps({"worker": -1, "data": "initial"}))
+        results: list[bool] = []
+        torn_reads: list[str] = []
+        writing = threading.Event()
+        writing.set()
 
         def worker(worker_id, data):
             try:
                 with AtomicFileWriter(self.target_file) as writer:
                     writer.write(json.dumps({"worker": worker_id, "data": data}))
                     time.sleep(0.05)  # Simulate write time
-                return True
+                results.append(True)
             except Exception:
-                return False
+                results.append(False)
 
-        # Start multiple threads writing different data
-        threads = []
-        for i in range(5):
-            thread = threading.Thread(target=worker, args=(i, f"data_{i}"))
-            threads.append(thread)
+        def reader():
+            while writing.is_set():
+                text = self.target_file.read_text()
+                try:
+                    json.loads(text)
+                except ValueError:
+                    torn_reads.append(text)
 
-        # Start all threads
+        reader_thread = threading.Thread(target=reader)
+        reader_thread.start()
+        threads = [threading.Thread(target=worker, args=(i, f"data_{i}")) for i in range(5)]
         for thread in threads:
             thread.start()
-
-        # Wait for completion
         for thread in threads:
             thread.join()
+        writing.clear()
+        reader_thread.join()
 
-        # Final file should exist and be valid JSON
-        assert self.target_file.exists()
-        with open(self.target_file) as f:
-            data = json.load(f)
-
-        # Should contain exactly one worker's data
-        assert "worker" in data
-        assert isinstance(data["worker"], int)
+        assert results == [True] * 5
+        assert torn_reads == []
+        data = json.loads(self.target_file.read_text())
         assert 0 <= data["worker"] < 5
+        assert data["data"] == f"data_{data['worker']}"
 
 
 class TestVersionIncrementSafe:
@@ -315,13 +320,21 @@ class TestIntegrationRaceConditions:
     def test_concurrent_data_loading(self):
         """Test that the data-loading critical section is serialized."""
         results = []
+        inside = [0]
+        most_inside = [0]
+        counter_lock = threading.Lock()
 
         def worker(worker_id):
             try:
                 # This would normally be called in the retraining pipeline
                 with RetrainingLock(self.temp_dir / "data_load.lock", timeout=2.0):
+                    with counter_lock:
+                        inside[0] += 1
+                        most_inside[0] = max(most_inside[0], inside[0])
                     # Simulate data loading
                     time.sleep(0.1)
+                    with counter_lock:
+                        inside[0] -= 1
                     results.append(f"worker_{worker_id}_completed")
             except Exception as e:
                 results.append(f"worker_{worker_id}_error: {e}")
@@ -340,9 +353,10 @@ class TestIntegrationRaceConditions:
         for thread in threads:
             thread.join()
 
-        # All workers should complete successfully
+        # All workers should complete successfully, one at a time
         assert len(results) == 3
         assert all("_completed" in r for r in results)
+        assert most_inside[0] == 1
 
     def test_checkpoint_atomic_operations(self):
         """Test atomic checkpoint operations."""
