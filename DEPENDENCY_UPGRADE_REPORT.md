@@ -336,3 +336,13 @@ NumPy 2.5.5, SciPy 1.18.1 and scikit-learn 1.9.1 moved together, OpenCV kept at 
 major). NumPy 2.5 stubs type `tolist()` as floats, so `src/eval/metrics.py` `confusion_matrix` now
 works on plain ints; a new test pins its output and passes on both old and new code. `uv pip check`,
 mypy, pytest pass.
+
+## 2026-12-08 PyTorch 2.14.1 / torchvision 0.29.1
+
+torch 2.13.0 -> 2.14.1 and torchvision 0.28.0 -> 0.29.1 in `pyproject.toml`, the CI CPU install and
+the Dockerfile's CUDA 12.6 install. torch 2.15 was skipped: it ships CUDA builds only for 13.2 and
+newer, which would move the image off CUDA 12.6 and raise the driver floor. onnxruntime-gpu stays
+at 1.26 for the same reason (1.32 needs CUDA 13). PyG 2.8.1 unchanged. Checked: `uv pip check`,
+ruff, mypy, bandit, pytest (282 passed), a 20-frame `fifa-pipeline` run (same 213 detections and
+58 tracks as on 2.13), and YOLO inference on an RTX 3070 Laptop GPU (7.3 ms/frame). The Docker
+image itself was not rebuilt.
