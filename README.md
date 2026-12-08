@@ -39,6 +39,13 @@ graphs/final_graph.json  graph metadata
 pipeline_summary.json    counts and any failures
 ```
 
+`pipeline_summary.json` also has `track_quality`: the most tracks in one frame, track IDs per that
+number, the median frames per ID, and how many IDs were seen in one frame only. Many IDs per
+on-screen track and short tracks mean the tracker is breaking identities.
+
+Stop a run with Ctrl+C and it exits with 130 and marks the summary `"interrupted": true`, with
+the counts for the frames it reached.
+
 The demo above is a real run, using 12 seconds of an amateur match at 10 fps and the stock
 `yolov8n.pt`. It gave 120 frames, 1951 detections, 43 track IDs, and a graph with 372 nodes and 1132
 edges. It took 13 seconds on my laptop CPU (i7-11370H). That is one run, not a benchmark.
@@ -155,7 +162,8 @@ does nothing for `make run`. Export the values in your shell, or use the `dev` C
 (`docker compose --profile dev up dev`), the one service that reads `.env`. See
 [.env.example](.env.example) for the list.
 
-For anything not on loopback, set both of these. Clients then send `X-API-Key`.
+For anything not on loopback, set both of these. Both APIs check them, and clients then send
+`X-API-Key`. Only `/health` (and `/`, `/ready` on the batch API) and the docs pages stay open.
 
 ```bash
 export API_REQUIRE_KEY=true

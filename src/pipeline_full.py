@@ -17,13 +17,16 @@ import math
 import re
 import shutil
 import signal
+import statistics
 import sys
 import tempfile
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 try:  # pragma: no cover - optional dependency
@@ -33,7 +36,7 @@ except ImportError:
 
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
 from src.graph.build_graph import build_track_graph
-from src.schemas import validate_youtube_url
+from src.schemas import DEFAULT_DETECTION_CONFIDENCE, validate_youtube_url
 from src.track.bytetrack_runtime import ByteTrackRuntime, Tracklets
 from src.track.pipeline import filter_detections
 from src.utils.mlflow_helper import start_run
@@ -210,6 +213,8 @@ class PipelineSummary:
     total_frames: int = 0
     attempted_frames: int = 0
     successful_frames: int = 0
+    interrupted: bool = False
+    track_quality: dict = field(default_factory=dict)
     unreadable_frames: int = 0
     detection_failures: int = 0
     tracking_failures: int = 0
@@ -224,6 +229,25 @@ class PipelineSummary:
     avg_home_control_pct: float = 0.0
     avg_away_control_pct: float = 0.0
     team_assignments: dict = field(default_factory=dict)
+
+
+def _track_quality(track_history: list[Tracklets]) -> dict[str, Any]:
+    """Numbers that show how much the tracker fragmented identities."""
+
+    max_tracks = max((len(tracklets.items) for tracklets in track_history), default=0)
+    frames_per_id = Counter(
+        track.track_id for tracklets in track_history for track in tracklets.items
+    )
+    return {
+        "max_tracks_in_one_frame": max_tracks,
+        "track_ids_per_max_tracks": (
+            round(len(frames_per_id) / max_tracks, 2) if max_tracks else None
+        ),
+        "median_track_length_frames": (
+            float(statistics.median(frames_per_id.values())) if frames_per_id else None
+        ),
+        "tracks_seen_in_one_frame": sum(1 for count in frames_per_id.values() if count == 1),
+    }
 
 
 def _discover_frame_files(frames_dir: Path) -> list[Path]:
@@ -365,11 +389,15 @@ def process_frames_directory(
     tracking_failures = 0
     overlay_failures = 0
     failed_frame_indices: set[int] = set()
+    frames_reached = 0
+    interrupted = False
 
     for frame_idx, frame_path in enumerate(frame_files):
         if shutdown_requested:
             LOGGER.info("Shutdown requested, stopping after %d frames", frame_idx)
+            interrupted = True
             break
+        frames_reached += 1
         LOGGER.info("Processing frame %d/%d: %s", frame_idx + 1, len(frame_files), frame_path.name)
 
         # Read frame with validation
@@ -606,6 +634,7 @@ def process_frames_directory(
                 team_assignments = {}
 
             # Compute tactical analytics for each frame
+            off_pitch_positions = 0
             for tracklets in track_history:
                 frame_id = tracklets.frame_id
 
@@ -616,8 +645,13 @@ def process_frames_directory(
                     if class_name not in ("person", "player", ""):
                         continue
 
-                    # Get position from bbox
-                    position = transformer.bbox_to_pitch_position(track.bbox)
+                    # A foot point far off the pitch means the homography does not fit this
+                    # part of the frame. Clipping it to the touchline would invent a position.
+                    coords = transformer.bbox_to_pitch_coordinates(track.bbox)
+                    if not coords.on_pitch:
+                        off_pitch_positions += 1
+                        continue
+                    position = np.array([coords.x, coords.y], dtype=np.float32)
 
                     # A player's horizontal location is not evidence of team identity.
                     # Omit unknown assignments instead of contaminating tactical metrics.
@@ -671,6 +705,7 @@ def process_frames_directory(
                         "avg_home_control_pct": round(avg_home_control, 2),
                         "avg_away_control_pct": round(avg_away_control, 2),
                         "num_frames_analyzed": len(tactical_results),
+                        "off_pitch_positions_skipped": off_pitch_positions,
                     },
                     "frames": [
                         {
@@ -769,7 +804,9 @@ def process_frames_directory(
     summary = PipelineSummary(
         total_frames=processed_frames,
         attempted_frames=len(frame_files),
-        successful_frames=len(frame_files) - len(failed_frame_indices),
+        successful_frames=frames_reached - len(failed_frame_indices),
+        interrupted=interrupted,
+        track_quality=_track_quality(track_history),
         unreadable_frames=failed_frames,
         detection_failures=detection_failures,
         tracking_failures=tracking_failures,
@@ -800,6 +837,7 @@ def process_frames_directory(
             "partial_failure": bool(
                 summary.successful_frames < summary.attempted_frames or summary.overlay_failures
             ),
+            "interrupted": summary.interrupted,
             "failures": {
                 "unreadable_frames": summary.unreadable_frames,
                 "detection_failures": summary.detection_failures,
@@ -809,6 +847,7 @@ def process_frames_directory(
             "total_detections": summary.total_detections,
             "unique_track_ids": summary.unique_track_ids,
             "num_unique_tracks": len(summary.unique_track_ids),
+            "track_quality": summary.track_quality,
             "graph_nodes": summary.graph_nodes,
             "graph_edges": summary.graph_edges,
             "output_dir": summary.output_dir,
@@ -1026,6 +1065,8 @@ def process_youtube_video(
                         if pipeline_summary.attempted_frames
                         else None
                     ),
+                    "interrupted": pipeline_summary.interrupted,
+                    "track_quality": pipeline_summary.track_quality,
                     "failures": {
                         "unreadable_frames": pipeline_summary.unreadable_frames,
                         "detection_failures": pipeline_summary.detection_failures,
@@ -1279,7 +1320,10 @@ def main() -> None:
         # Model options
         parser.add_argument("--weights", type=str, default="yolov8n.pt", help="YOLO weights file")
         parser.add_argument(
-            "--confidence", type=float, default=0.4, help="Detection confidence threshold"
+            "--confidence",
+            type=float,
+            default=DEFAULT_DETECTION_CONFIDENCE,
+            help="Detection confidence threshold",
         )
         parser.add_argument(
             "--min-confidence", type=float, default=0.25, help="Minimum confidence for tracking"
@@ -1391,6 +1435,9 @@ def main() -> None:
                 print(f"Frames Processed: {result['pipeline_summary']['total_frames']}")
             print(f"Output: {args.output_dir}")
             print("=" * 60)
+            if result.get("pipeline_summary", {}).get("interrupted"):
+                LOGGER.warning("Run was interrupted; the output covers only part of the frames")
+                sys.exit(130)
 
         else:
             # Frame directory processing mode (existing functionality)
@@ -1416,6 +1463,9 @@ def main() -> None:
                 print("=" * 60)
             except Exception as e:
                 LOGGER.error("Failed to print summary: %s", e)
+            if summary.interrupted:
+                LOGGER.warning("Run was interrupted; the output covers only part of the frames")
+                sys.exit(130)
 
     except KeyboardInterrupt:
         LOGGER.info("Pipeline interrupted by user")

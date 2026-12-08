@@ -30,7 +30,12 @@ from src.pipeline_orchestrator import (
     create_pipeline_orchestrator,
     describe_weights_problem,
 )
-from src.schemas import TaskStatus, YouTubeAnalysisRequest, validate_youtube_url
+from src.schemas import (
+    DEFAULT_DETECTION_CONFIDENCE,
+    TaskStatus,
+    YouTubeAnalysisRequest,
+    validate_youtube_url,
+)
 from src.utils.monitoring import get_gpu_memory_usage, get_system_metrics
 from src.utils.output_paths import validate_output_name
 
@@ -188,7 +193,7 @@ class AnalyzeRequest(BaseModel):
     frame_rate: float = Field(default=1.0, gt=0, le=30)
     max_duration: int | None = Field(default=300, gt=0, le=7200)
     include_audio: bool = False
-    confidence_threshold: float = Field(default=0.75, ge=0, le=1)
+    confidence_threshold: float = Field(default=DEFAULT_DETECTION_CONFIDENCE, ge=0, le=1)
     force_full_analysis: bool = False
     sample_duration: float = Field(default=60.0, gt=0, le=300)
 
@@ -492,7 +497,7 @@ async def get_pipeline_info():
         .get("video", {})
         .get("max_duration_seconds", 1800),
         "supported_languages": ["en", "es", "fr", "de", "it"],
-        "confidence_threshold_default": 0.75,
+        "confidence_threshold_default": DEFAULT_DETECTION_CONFIDENCE,
         "features": [
             "Video metadata analysis",
             "Heuristic thumbnail analysis",

@@ -270,8 +270,132 @@ def test_youtube_soccer_analysis_summary_counters_reflect_synthetic_frames(
     assert result_large["pipeline_summary"]["total_frames"] == 3
     assert result_large["pipeline_summary"]["total_detections"] == 3
     assert result_large["processing_info"]["frames_extracted"] == 3
+    assert result_large["pipeline_summary"]["interrupted"] is False
+    assert result_large["pipeline_summary"]["track_quality"]["max_tracks_in_one_frame"] == 1
 
     assert (
         result_large["pipeline_summary"]["graph_nodes"]
         > result_small["pipeline_summary"]["graph_nodes"]
     )
+
+
+def test_interrupted_run_is_reported_as_incomplete(tmp_path: Path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    import src.detect.infer as detect_infer
+    import src.pipeline_full as pipeline_full
+
+    class StopAfterThreeYOLO(DummyYOLO):
+        calls = 0
+
+        def predict(self, source, conf: float = 0.25, verbose: bool = False):
+            StopAfterThreeYOLO.calls += 1
+            if StopAfterThreeYOLO.calls == 3:
+                monkeypatch.setattr(pipeline_full, "shutdown_requested", True)
+            return super().predict(source, conf=conf, verbose=verbose)
+
+    monkeypatch.setattr(detect_infer, "YOLO", StopAfterThreeYOLO)
+    monkeypatch.setattr(pipeline_full, "shutdown_requested", False)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for index in range(10):
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        cv2.imwrite((frames_dir / f"frame_{index:06d}.jpg").as_posix(), frame)
+
+    summary = process_frames_directory(
+        frames_dir, tmp_path / "output", PipelineConfig(max_frames=0)
+    )
+
+    assert summary.interrupted is True
+    assert summary.total_frames == 3
+    assert summary.successful_frames == 3
+    data = json.loads((tmp_path / "output" / "pipeline_summary.json").read_text())
+    assert data["interrupted"] is True
+    assert data["attempted_frames"] == 10
+    assert data["successful_frames"] == 3
+    assert data["processing_success_rate"] == 0.3
+    assert data["partial_failure"] is True
+
+
+def test_summary_reports_track_quality(tmp_path: Path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    import src.detect.infer as detect_infer
+
+    monkeypatch.setattr(detect_infer, "YOLO", DummyYOLO)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for index in range(4):
+        cv2.imwrite(
+            (frames_dir / f"frame_{index:06d}.jpg").as_posix(),
+            np.zeros((100, 100, 3), dtype=np.uint8),
+        )
+
+    summary = process_frames_directory(
+        frames_dir, tmp_path / "output", PipelineConfig(max_frames=0)
+    )
+
+    assert summary.track_quality == {
+        "max_tracks_in_one_frame": 1,
+        "track_ids_per_max_tracks": 1.0,
+        "median_track_length_frames": 4.0,
+        "tracks_seen_in_one_frame": 0,
+    }
+    data = json.loads((tmp_path / "output" / "pipeline_summary.json").read_text())
+    assert data["track_quality"] == summary.track_quality
+
+
+def test_track_quality_counts_fragmented_ids() -> None:
+    from src.pipeline_full import _track_quality
+    from src.track.bytetrack_runtime import Tracklet, Tracklets
+
+    def frame(frame_id, ids):
+        return Tracklets(frame_id, [Tracklet(i, [0, 0, 1, 1], 0.9) for i in ids])
+
+    history = [frame(0, [0, 1]), frame(1, [0, 2]), frame(2, [0, 3]), frame(3, [])]
+
+    assert _track_quality(history) == {
+        "max_tracks_in_one_frame": 2,
+        "track_ids_per_max_tracks": 2.0,
+        "median_track_length_frames": 1.0,
+        "tracks_seen_in_one_frame": 3,
+    }
+    assert _track_quality([])["track_ids_per_max_tracks"] is None
+
+
+def test_youtube_cli_exits_130_when_interrupted(tmp_path: Path, monkeypatch):
+    import sys
+
+    import src.pipeline_full as pipeline_full
+
+    def fake_youtube(**_kwargs):
+        return {
+            "type": "soccer",
+            "classification": {"classification": "soccer", "confidence": 0.9},
+            "pipeline_summary": {
+                "total_detections": 3,
+                "unique_track_ids": [0],
+                "total_frames": 2,
+                "interrupted": True,
+            },
+        }
+
+    monkeypatch.setattr(pipeline_full, "process_youtube_video", fake_youtube)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "fifa-pipeline",
+            "--youtube-url",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        pipeline_full.main()
+
+    assert exit_info.value.code == 130

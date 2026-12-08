@@ -80,14 +80,13 @@ class TestCORSConfiguration:
     def test_cors_middleware_is_configured(self):
         """Test that CORS middleware is configured on the app."""
 
-        from src.api.main import app
+        from fastapi.middleware.cors import CORSMiddleware
 
-        # Check middleware stack for CORS
-        [type(m) for m in app.user_middleware]
-        [m.__class__.__name__ for m in app.user_middleware]
+        from src.api.main import ALLOWED_ORIGINS, app
 
-        # The app should have middleware configured
-        assert len(app.user_middleware) > 0
+        cors = [m for m in app.user_middleware if m.cls is CORSMiddleware]
+        assert len(cors) == 1
+        assert cors[0].kwargs["allow_origins"] == ALLOWED_ORIGINS
 
     @pytest.mark.parametrize(
         "origin",
@@ -140,11 +139,11 @@ class TestSecurityConfiguration:
 
     def test_analyze_endpoint_has_rate_limit_decorator(self):
         """Test that /analyze endpoint has rate limiting."""
-        from src.api.main import analyze_video
+        from src.api.main import limiter
 
-        # The function should have rate limit info attached
-        # slowapi attaches _rate_limit_string attribute to decorated functions
-        assert hasattr(analyze_video, "__wrapped__") or callable(analyze_video)
+        # slowapi registers decorated routes by qualified name.
+        limits = limiter._route_limits["src.api.main.analyze_video"]
+        assert [str(limit.limit) for limit in limits] == ["10 per 1 minute"]
 
     def test_app_uses_lifespan_for_initialization(self):
         """Test that app lifecycle initialization uses FastAPI lifespan."""
@@ -179,11 +178,13 @@ class TestAPISecurityBestPractices:
 
     def test_cors_allows_credentials(self):
         """Test that CORS configuration allows credentials."""
+        from fastapi.middleware.cors import CORSMiddleware
+
         from src.api.main import app
 
-        # Check middleware config (CORS middleware should be configured)
-        # The middleware stack should include CORS with allow_credentials=True
-        assert len(app.user_middleware) > 0
+        cors = [m for m in app.user_middleware if m.cls is CORSMiddleware]
+        assert len(cors) == 1
+        assert cors[0].kwargs["allow_credentials"] is True
 
 
 if __name__ == "__main__":

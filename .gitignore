@@ -93,3 +93,8 @@ graphify-out/
 
 # AI assistant config
 .github/copilot-instructions.md
+CLAUDE.md
+.claude/
+CONDUCTOR_PROMPT.md
+
+.proj/

@@ -62,3 +62,32 @@ def test_tracker_rejects_non_monotonic_frames_and_nonfinite_boxes():
 
     with pytest.raises(ValueError, match="monotonically"):
         tracker.update(frame_id=1, detections=[])
+
+
+def test_tracker_gives_a_returning_object_a_new_id_by_default():
+    tracker = ByteTrackRuntime(min_confidence=0.0, distance_threshold=20, max_age=2)
+    first = tracker.update(
+        frame_id=0, detections=[{"bbox": [0, 0, 10, 10], "score": 0.9, "class_id": 0}]
+    )
+    for frame_id in range(1, 60):
+        tracker.update(frame_id=frame_id, detections=[])
+    later = tracker.update(
+        frame_id=60, detections=[{"bbox": [200, 200, 210, 210], "score": 0.9, "class_id": 0}]
+    )
+
+    assert first.items[0].track_id == 0
+    assert later.items[0].track_id == 1
+    assert tracker.get_id_statistics()["total_ids_reused"] == 0
+
+
+def test_tracker_reuses_ids_only_when_asked():
+    tracker = ByteTrackRuntime(
+        min_confidence=0.0, distance_threshold=20, max_age=2, id_reuse_delay=30
+    )
+    tracker.update(frame_id=0, detections=[{"bbox": [0, 0, 10, 10], "score": 0.9}])
+    for frame_id in range(1, 60):
+        tracker.update(frame_id=frame_id, detections=[])
+    later = tracker.update(frame_id=60, detections=[{"bbox": [200, 200, 210, 210], "score": 0.9}])
+
+    assert later.items[0].track_id == 0
+    assert tracker.get_id_statistics()["total_ids_reused"] == 1

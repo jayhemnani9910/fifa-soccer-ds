@@ -12,6 +12,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Self
 
+from src import __version__
+
 if TYPE_CHECKING:
     from mlflow.entities import Run
 
@@ -138,7 +140,7 @@ def start_run(
     try:
         if not config.validate():
             raise RuntimeError("MLflow configuration validation failed")
-        experiment_id = ensure_experiment_exists(experiment)
+        experiment_id = ensure_experiment_exists(experiment, config.artifact_location)
         merged_tags = {**config.default_tags, **(tags or {})}
         run = stack.enter_context(
             mlflow.start_run(
@@ -281,7 +283,7 @@ def configure_mlflow_for_development() -> bool:
     dev_config = MLflowConfig(
         tracking_uri=DEFAULT_TRACKING_URI,
         experiment_name="fifa_soccer_ds_dev",
-        default_tags={"environment": "development", "version": "0.1.0"},
+        default_tags={"environment": "development", "version": __version__},
     )
 
     if dev_config.validate():
@@ -299,7 +301,7 @@ def configure_mlflow_for_production(
     prod_config = MLflowConfig(
         tracking_uri=tracking_server,
         experiment_name=experiment_name,
-        default_tags={"environment": "production", "version": "0.1.0"},
+        default_tags={"environment": "production", "version": __version__},
     )
 
     if prod_config.validate():

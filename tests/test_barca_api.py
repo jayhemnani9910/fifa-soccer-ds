@@ -99,6 +99,7 @@ def api_server():  # type: ignore[no-untyped-def]
         detector_factory=fake_detector_factory,
         capture_factory=fake_capture_factory,
         target_validator=lambda _url: None,
+        api_key=None,
     )  # type: ignore[arg-type]
     server.checkpoint_metadata = {"commit": "abc123", "mAP@0.5": 0.52, "data_version": 3}
     yield server
@@ -189,3 +190,43 @@ def test_default_detector_factory_requires_configured_weights(
 
     with pytest.raises(WeightsNotConfiguredError, match="YOLO_WEIGHTS"):
         _default_detector_factory()
+
+
+@pytest.mark.anyio
+async def test_configured_api_key_protects_stream_routes() -> None:
+    server = BarcaAPIServer(
+        detector_factory=FakeDetector,
+        capture_factory=FakeCapture,
+        target_validator=lambda _url: None,
+        api_key="live-secret",
+    )  # type: ignore[arg-type]
+    transport = httpx.ASGITransport(app=server.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for method, path in [
+            ("POST", "/stream/start"),
+            ("POST", "/stream/stop"),
+            ("GET", "/detections"),
+            ("GET", "/checkpoint"),
+        ]:
+            missing = await client.request(method, path, json={"rtsp_url": "rtsp://example"})
+            wrong = await client.request(
+                method, path, json={"rtsp_url": "rtsp://example"}, headers={"X-API-Key": "nope"}
+            )
+            assert missing.status_code == 401, path
+            assert wrong.status_code == 401, path
+
+        assert (await client.get("/health")).status_code == 200
+        allowed = await client.get("/checkpoint", headers={"X-API-Key": "live-secret"})
+        assert allowed.status_code == 200
+
+
+def test_api_key_is_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_KEY", "from-env")
+    assert BarcaAPIServer().api_key == "from-env"
+
+
+def test_required_api_key_must_be_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("API_REQUIRE_KEY", "true")
+    with pytest.raises(ValueError, match="API_KEY"):
+        BarcaAPIServer()

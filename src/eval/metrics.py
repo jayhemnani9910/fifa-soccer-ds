@@ -76,9 +76,9 @@ def f1_score(predictions: Sequence[int], targets: Sequence[int], average: str = 
 
 
 def confusion_matrix(predictions: Sequence[int], targets: Sequence[int]) -> ConfusionMatrix:
-    preds = np.asarray(list(predictions))
-    targs = np.asarray(list(targets))
-    labels = sorted(set(targs.tolist()) | set(preds.tolist()))
+    preds = [int(value) for value in predictions]
+    targs = [int(value) for value in targets]
+    labels = sorted(set(targs) | set(preds))
     if not labels:
         return ConfusionMatrix(matrix=np.zeros((0, 0), dtype=np.int32), labels=[])
 

@@ -148,3 +148,22 @@ def test_start_run_does_not_swallow_body_exceptions() -> None:
         mlflow_helper.start_run(),
     ):
         raise ValueError("application failure")
+
+
+def test_start_run_creates_experiment_at_configured_artifact_location(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MLFLOW_ARTIFACT_LOCATION", "s3://example/artifacts")
+    mlflow_api = Mock()
+    mlflow_api.get_experiment_by_name.return_value = None
+    mlflow_api.active_run.return_value = None
+    with (
+        patch.object(mlflow_helper, "mlflow", mlflow_api),
+        patch.object(mlflow_helper.MLflowConfig, "validate", return_value=True),
+        mlflow_helper.start_run(experiment="new-experiment"),
+    ):
+        pass
+
+    mlflow_api.create_experiment.assert_called_once_with(
+        name="new-experiment", artifact_location="s3://example/artifacts"
+    )

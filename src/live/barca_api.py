@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -15,16 +16,19 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from src import __version__
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
 from src.live.rtsp_capture import RTSPCapture
 from src.pipeline_orchestrator import WeightsNotConfiguredError, describe_weights_problem
 from src.utils.network_security import redact_url_credentials, validate_rtsp_target
 
 LOGGER = logging.getLogger(__name__)
+
+PUBLIC_PATHS = frozenset({"/health", "/docs", "/redoc", "/openapi.json"})
 
 
 def _default_detector_factory() -> Any:
@@ -54,6 +58,7 @@ class BarcaAPIServer:
     batch_size: int = 5
     confidence: float = 0.5
     checkpoint_metadata: dict[str, Any] = field(default_factory=dict)
+    api_key: str | None = field(default_factory=lambda: os.getenv("API_KEY") or None)
     app: FastAPI = field(init=False)
     _capture: RTSPCapture | None = field(init=False, default=None)
     _detector: Any | None = field(init=False, default=None)
@@ -72,6 +77,9 @@ class BarcaAPIServer:
             raise ValueError("batch_size must be positive")
         if not 0 <= self.confidence <= 1:
             raise ValueError("confidence must be within [0, 1]")
+        require_key = os.getenv("API_REQUIRE_KEY", "false").strip().lower() in {"1", "true", "yes"}
+        if require_key and not self.api_key:
+            raise ValueError("API_REQUIRE_KEY is enabled but API_KEY is not configured")
 
         @asynccontextmanager
         async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -80,7 +88,18 @@ class BarcaAPIServer:
             finally:
                 await asyncio.to_thread(self._shutdown_stream)
 
-        self.app = FastAPI(title="Barca Live Inference", version="0.1.0", lifespan=lifespan)
+        self.app = FastAPI(title="Barca Live Inference", version=__version__, lifespan=lifespan)
+
+        @self.app.middleware("http")
+        async def api_key_middleware(request: Request, call_next):
+            """Require the API key on every non-public route when one is configured."""
+            if self.api_key and request.url.path not in PUBLIC_PATHS:
+                supplied_key = request.headers.get("X-API-Key", "")
+                if not secrets.compare_digest(supplied_key.encode(), self.api_key.encode()):
+                    return JSONResponse(
+                        status_code=401, content={"detail": "Invalid or missing API key"}
+                    )
+            return await call_next(request)
 
         self._register_routes()
 

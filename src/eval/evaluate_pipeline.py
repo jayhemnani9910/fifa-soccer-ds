@@ -175,6 +175,18 @@ class PipelineEvaluator:
             return []
 
     @staticmethod
+    def _same_class(prediction: dict[str, Any], annotation: dict[str, Any]) -> bool:
+        """Boxes of different labelled classes never match; unlabelled boxes match on IoU."""
+        if prediction.get("class_id") is not None and annotation.get("class_id") is not None:
+            return str(prediction["class_id"]) == str(annotation["class_id"])
+        if prediction.get("class_name") is not None and annotation.get("class_name") is not None:
+            # The pipeline treats YOLO's "person" and a dataset's "player" as one class.
+            aliases = {"player": "person"}
+            names = (str(prediction["class_name"]).lower(), str(annotation["class_name"]).lower())
+            return aliases.get(names[0], names[0]) == aliases.get(names[1], names[1])
+        return True
+
+    @staticmethod
     def _group_ground_truth(
         ground_truth: list[dict[str, Any]],
     ) -> dict[int, list[dict[str, Any]]]:
@@ -218,6 +230,8 @@ class PipelineEvaluator:
         for prediction_index, prediction in enumerate(predictions):
             prediction_box = self._bbox(prediction)
             for annotation_index, annotation in enumerate(annotations):
+                if not self._same_class(prediction, annotation):
+                    continue
                 iou = self.calculate_iou(prediction_box, self._bbox(annotation))
                 if iou >= self.iou_threshold:
                     candidates.append((iou, prediction_index, annotation_index))
