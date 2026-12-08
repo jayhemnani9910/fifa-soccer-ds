@@ -39,6 +39,10 @@ graphs/final_graph.json  graph metadata
 pipeline_summary.json    counts and any failures
 ```
 
+`pipeline_summary.json` also has `track_quality`: the most tracks in one frame, track IDs per that
+number, the median frames per ID, and how many IDs were seen in one frame only. Many IDs per
+on-screen track and short tracks mean the tracker is breaking identities.
+
 Stop a run with Ctrl+C and it exits with 130 and marks the summary `"interrupted": true`, with
 the counts for the frames it reached.
 

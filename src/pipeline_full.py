@@ -17,9 +17,11 @@ import math
 import re
 import shutil
 import signal
+import statistics
 import sys
 import tempfile
 import traceback
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -212,6 +214,7 @@ class PipelineSummary:
     attempted_frames: int = 0
     successful_frames: int = 0
     interrupted: bool = False
+    track_quality: dict = field(default_factory=dict)
     unreadable_frames: int = 0
     detection_failures: int = 0
     tracking_failures: int = 0
@@ -226,6 +229,25 @@ class PipelineSummary:
     avg_home_control_pct: float = 0.0
     avg_away_control_pct: float = 0.0
     team_assignments: dict = field(default_factory=dict)
+
+
+def _track_quality(track_history: list[Tracklets]) -> dict[str, Any]:
+    """Numbers that show how much the tracker fragmented identities."""
+
+    max_tracks = max((len(tracklets.items) for tracklets in track_history), default=0)
+    frames_per_id = Counter(
+        track.track_id for tracklets in track_history for track in tracklets.items
+    )
+    return {
+        "max_tracks_in_one_frame": max_tracks,
+        "track_ids_per_max_tracks": (
+            round(len(frames_per_id) / max_tracks, 2) if max_tracks else None
+        ),
+        "median_track_length_frames": (
+            float(statistics.median(frames_per_id.values())) if frames_per_id else None
+        ),
+        "tracks_seen_in_one_frame": sum(1 for count in frames_per_id.values() if count == 1),
+    }
 
 
 def _discover_frame_files(frames_dir: Path) -> list[Path]:
@@ -784,6 +806,7 @@ def process_frames_directory(
         attempted_frames=len(frame_files),
         successful_frames=frames_reached - len(failed_frame_indices),
         interrupted=interrupted,
+        track_quality=_track_quality(track_history),
         unreadable_frames=failed_frames,
         detection_failures=detection_failures,
         tracking_failures=tracking_failures,
@@ -824,6 +847,7 @@ def process_frames_directory(
             "total_detections": summary.total_detections,
             "unique_track_ids": summary.unique_track_ids,
             "num_unique_tracks": len(summary.unique_track_ids),
+            "track_quality": summary.track_quality,
             "graph_nodes": summary.graph_nodes,
             "graph_edges": summary.graph_edges,
             "output_dir": summary.output_dir,

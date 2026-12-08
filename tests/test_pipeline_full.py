@@ -314,3 +314,50 @@ def test_interrupted_run_is_reported_as_incomplete(tmp_path: Path, monkeypatch):
     assert data["successful_frames"] == 3
     assert data["processing_success_rate"] == 0.3
     assert data["partial_failure"] is True
+
+
+def test_summary_reports_track_quality(tmp_path: Path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    import src.detect.infer as detect_infer
+
+    monkeypatch.setattr(detect_infer, "YOLO", DummyYOLO)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for index in range(4):
+        cv2.imwrite(
+            (frames_dir / f"frame_{index:06d}.jpg").as_posix(),
+            np.zeros((100, 100, 3), dtype=np.uint8),
+        )
+
+    summary = process_frames_directory(
+        frames_dir, tmp_path / "output", PipelineConfig(max_frames=0)
+    )
+
+    assert summary.track_quality == {
+        "max_tracks_in_one_frame": 1,
+        "track_ids_per_max_tracks": 1.0,
+        "median_track_length_frames": 4.0,
+        "tracks_seen_in_one_frame": 0,
+    }
+    data = json.loads((tmp_path / "output" / "pipeline_summary.json").read_text())
+    assert data["track_quality"] == summary.track_quality
+
+
+def test_track_quality_counts_fragmented_ids() -> None:
+    from src.pipeline_full import _track_quality
+    from src.track.bytetrack_runtime import Tracklet, Tracklets
+
+    def frame(frame_id, ids):
+        return Tracklets(frame_id, [Tracklet(i, [0, 0, 1, 1], 0.9) for i in ids])
+
+    history = [frame(0, [0, 1]), frame(1, [0, 2]), frame(2, [0, 3]), frame(3, [])]
+
+    assert _track_quality(history) == {
+        "max_tracks_in_one_frame": 2,
+        "track_ids_per_max_tracks": 2.0,
+        "median_track_length_frames": 1.0,
+        "tracks_seen_in_one_frame": 3,
+    }
+    assert _track_quality([])["track_ids_per_max_tracks"] is None
