@@ -150,3 +150,12 @@ def test_detection_matching_requires_the_same_class_when_both_are_labelled() -> 
     assert metrics.true_positives == 1
     assert metrics.false_positives == 2
     assert metrics.false_negatives == 2
+
+
+def test_class_matching_prefers_ids_and_treats_player_as_person() -> None:
+    same = PipelineEvaluator._same_class
+
+    assert same({"class_name": "person", "class_id": 0}, {"class_name": "player", "class_id": 0})
+    assert same({"class_name": "Person"}, {"class_name": "player"})
+    assert same({"class_id": 0}, {"class_id": "0"})
+    assert not same({"class_name": "person", "class_id": 0}, {"class_id": 32})

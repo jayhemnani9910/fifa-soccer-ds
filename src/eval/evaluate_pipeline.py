@@ -177,9 +177,13 @@ class PipelineEvaluator:
     @staticmethod
     def _same_class(prediction: dict[str, Any], annotation: dict[str, Any]) -> bool:
         """Boxes of different labelled classes never match; unlabelled boxes match on IoU."""
-        for key in ("class_name", "class_id"):
-            if prediction.get(key) is not None and annotation.get(key) is not None:
-                return bool(prediction[key] == annotation[key])
+        if prediction.get("class_id") is not None and annotation.get("class_id") is not None:
+            return str(prediction["class_id"]) == str(annotation["class_id"])
+        if prediction.get("class_name") is not None and annotation.get("class_name") is not None:
+            # The pipeline treats YOLO's "person" and a dataset's "player" as one class.
+            aliases = {"player": "person"}
+            names = (str(prediction["class_name"]).lower(), str(annotation["class_name"]).lower())
+            return aliases.get(names[0], names[0]) == aliases.get(names[1], names[1])
         return True
 
     @staticmethod
