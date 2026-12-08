@@ -155,7 +155,8 @@ does nothing for `make run`. Export the values in your shell, or use the `dev` C
 (`docker compose --profile dev up dev`), the one service that reads `.env`. See
 [.env.example](.env.example) for the list.
 
-For anything not on loopback, set both of these. Clients then send `X-API-Key`.
+For anything not on loopback, set both of these. Both APIs check them, and clients then send
+`X-API-Key`. Only `/health` (and `/`, `/ready` on the batch API) and the docs pages stay open.
 
 ```bash
 export API_REQUIRE_KEY=true
