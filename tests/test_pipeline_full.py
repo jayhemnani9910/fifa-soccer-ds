@@ -275,3 +275,42 @@ def test_youtube_soccer_analysis_summary_counters_reflect_synthetic_frames(
         result_large["pipeline_summary"]["graph_nodes"]
         > result_small["pipeline_summary"]["graph_nodes"]
     )
+
+
+def test_interrupted_run_is_reported_as_incomplete(tmp_path: Path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    import src.detect.infer as detect_infer
+    import src.pipeline_full as pipeline_full
+
+    class StopAfterThreeYOLO(DummyYOLO):
+        calls = 0
+
+        def predict(self, source, conf: float = 0.25, verbose: bool = False):
+            StopAfterThreeYOLO.calls += 1
+            if StopAfterThreeYOLO.calls == 3:
+                monkeypatch.setattr(pipeline_full, "shutdown_requested", True)
+            return super().predict(source, conf=conf, verbose=verbose)
+
+    monkeypatch.setattr(detect_infer, "YOLO", StopAfterThreeYOLO)
+    monkeypatch.setattr(pipeline_full, "shutdown_requested", False)
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir()
+    for index in range(10):
+        frame = np.zeros((100, 100, 3), dtype=np.uint8)
+        cv2.imwrite((frames_dir / f"frame_{index:06d}.jpg").as_posix(), frame)
+
+    summary = process_frames_directory(
+        frames_dir, tmp_path / "output", PipelineConfig(max_frames=0)
+    )
+
+    assert summary.interrupted is True
+    assert summary.total_frames == 3
+    assert summary.successful_frames == 3
+    data = json.loads((tmp_path / "output" / "pipeline_summary.json").read_text())
+    assert data["interrupted"] is True
+    assert data["attempted_frames"] == 10
+    assert data["successful_frames"] == 3
+    assert data["processing_success_rate"] == 0.3
+    assert data["partial_failure"] is True

@@ -210,6 +210,7 @@ class PipelineSummary:
     total_frames: int = 0
     attempted_frames: int = 0
     successful_frames: int = 0
+    interrupted: bool = False
     unreadable_frames: int = 0
     detection_failures: int = 0
     tracking_failures: int = 0
@@ -365,11 +366,15 @@ def process_frames_directory(
     tracking_failures = 0
     overlay_failures = 0
     failed_frame_indices: set[int] = set()
+    frames_reached = 0
+    interrupted = False
 
     for frame_idx, frame_path in enumerate(frame_files):
         if shutdown_requested:
             LOGGER.info("Shutdown requested, stopping after %d frames", frame_idx)
+            interrupted = True
             break
+        frames_reached += 1
         LOGGER.info("Processing frame %d/%d: %s", frame_idx + 1, len(frame_files), frame_path.name)
 
         # Read frame with validation
@@ -769,7 +774,8 @@ def process_frames_directory(
     summary = PipelineSummary(
         total_frames=processed_frames,
         attempted_frames=len(frame_files),
-        successful_frames=len(frame_files) - len(failed_frame_indices),
+        successful_frames=frames_reached - len(failed_frame_indices),
+        interrupted=interrupted,
         unreadable_frames=failed_frames,
         detection_failures=detection_failures,
         tracking_failures=tracking_failures,
@@ -800,6 +806,7 @@ def process_frames_directory(
             "partial_failure": bool(
                 summary.successful_frames < summary.attempted_frames or summary.overlay_failures
             ),
+            "interrupted": summary.interrupted,
             "failures": {
                 "unreadable_frames": summary.unreadable_frames,
                 "detection_failures": summary.detection_failures,
@@ -1026,6 +1033,7 @@ def process_youtube_video(
                         if pipeline_summary.attempted_frames
                         else None
                     ),
+                    "interrupted": pipeline_summary.interrupted,
                     "failures": {
                         "unreadable_frames": pipeline_summary.unreadable_frames,
                         "detection_failures": pipeline_summary.detection_failures,
@@ -1416,6 +1424,9 @@ def main() -> None:
                 print("=" * 60)
             except Exception as e:
                 LOGGER.error("Failed to print summary: %s", e)
+            if summary.interrupted:
+                LOGGER.warning("Run was interrupted; the output covers only part of the frames")
+                sys.exit(130)
 
     except KeyboardInterrupt:
         LOGGER.info("Pipeline interrupted by user")

@@ -39,6 +39,9 @@ graphs/final_graph.json  graph metadata
 pipeline_summary.json    counts and any failures
 ```
 
+Stop a run with Ctrl+C and it exits with 130 and marks the summary `"interrupted": true`, with
+the counts for the frames it reached.
+
 The demo above is a real run, using 12 seconds of an amateur match at 10 fps and the stock
 `yolov8n.pt`. It gave 120 frames, 1951 detections, 43 track IDs, and a graph with 372 nodes and 1132
 edges. It took 13 seconds on my laptop CPU (i7-11370H). That is one run, not a benchmark.
