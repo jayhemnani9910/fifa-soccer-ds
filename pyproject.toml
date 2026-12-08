@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.2.1", "wheel==0.47.0"]
+requires = ["setuptools==84.2.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -42,12 +42,12 @@ dependencies = [
 [project.optional-dependencies]
 audio = [
   "ffmpeg-python==0.2.0",
-  "librosa==0.11.0",
+  "librosa==1.0.1",
   "openai-whisper==20250625",
 ]
 data = [
-  "av==17.0.1",
-  "cryptography==50.0.2",
+  "av==19.0.2",
+  "cryptography==51.0.1",
   "kaggle==2.2.5",
 ]
 dev = [
@@ -56,19 +56,19 @@ dev = [
   "build==1.6.1",
   "coverage==7.18.0",
   "httpx==0.29.0",
-  "mypy==1.20.2",
+  "mypy==2.4.1",
   "pre-commit==4.7.0",
   "pytest==9.2.0",
   "pytest-cov==7.1.0",
-  "ruff==0.15.22",
+  "ruff==0.17.6",
   "types-PyYAML==6.0.12.20261206",
 ]
 export = [
   "onnx==1.23.2",
-  "onnxruntime-gpu==1.26.0",
+  "onnxruntime-gpu==1.32.0",
 ]
 mlops = [
-  "cryptography==50.0.2",
+  "cryptography==51.0.1",
   "mlflow==3.18.0",
 ]
 
