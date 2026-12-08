@@ -346,3 +346,14 @@ at 1.26 for the same reason (1.32 needs CUDA 13). PyG 2.8.1 unchanged. Checked: 
 ruff, mypy, bandit, pytest (282 passed), a 20-frame `fifa-pipeline` run (same 213 detections and
 58 tracks as on 2.13), and YOLO inference on an RTX 3070 Laptop GPU (7.3 ms/frame). The Docker
 image itself was not rebuilt.
+
+## 2026-12-08 major bumps
+
+Each moved alone and was checked with `uv pip check`, mypy, pytest (282 passed) and a real call:
+- ruff 0.15.22 -> 0.17.6 (pyproject and the pre-commit hook pin): no new findings, pre-commit ruff hooks pass.
+- mypy 1.20.2 -> 2.4.1: no new errors.
+- av 17.0.1 -> 19.0.2: `_extract_with_pyav` on `sample.mp4` gives the same 15 frames.
+- librosa 0.11.0 -> 1.0.1: every feature `audio_extractor.py` uses gives identical values on a 20 s clip.
+- opencv-python 4.13.0.92 -> 5.1.0.95: a 20-frame run with tactical analytics gives the same detections,
+  tracks, graph and pitch control; overlays differ by 0.3/255 on average (JPEG encoding). Docker image not rebuilt.
+Held: cryptography 51, because mlflow 3.18 requires cryptography<51.
