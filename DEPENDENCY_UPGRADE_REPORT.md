@@ -336,3 +336,9 @@ NumPy 2.5.5, SciPy 1.18.1 and scikit-learn 1.9.1 moved together, OpenCV kept at 
 major). NumPy 2.5 stubs type `tolist()` as floats, so `src/eval/metrics.py` `confusion_matrix` now
 works on plain ints; a new test pins its output and passes on both old and new code. `uv pip check`,
 mypy, pytest pass.
+
+## 2026-12-08 filelock pin
+
+CI's security job installs torch from the PyTorch CPU index, which only carries filelock up to
+4.2.4. pip-audit then flagged 30 advisories in 4.2.4, fixed in 4.3.0. `filelock==4.3.3` is now a
+direct dependency, so the project install upgrades it from PyPI.
