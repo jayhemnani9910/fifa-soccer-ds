@@ -376,3 +376,9 @@ truth: small far-away people and some balls are unlabelled. Scored with ultralyt
 yolo26n finds the ball clearly better and people slightly better, at about 1.5x the CPU time of
 yolov8n. With 19 balls the ball numbers are rough. No code default changed: the CLI and services
 take the checkpoint you pass.
+
+## 2026-12-08 filelock pin
+
+CI's security job installs torch from the PyTorch CPU index, which only carries filelock up to
+4.2.4. pip-audit then flagged 30 advisories in 4.2.4, fixed in 4.3.0. `filelock==4.3.3` is now a
+direct dependency, so the project install upgrades it from PyPI.
