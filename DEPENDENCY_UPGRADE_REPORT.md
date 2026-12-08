@@ -357,3 +357,22 @@ Each moved alone and was checked with `uv pip check`, mypy, pytest (282 passed) 
 - opencv-python 4.13.0.92 -> 5.1.0.95: a 20-frame run with tactical analytics gives the same detections,
   tracks, graph and pitch control; overlays differ by 0.3/255 on average (JPEG encoding). Docker image not rebuilt.
 Held: cryptography 51, because mlflow 3.18 requires cryptography<51.
+
+## 2026-12-08 detector check on checked labels
+
+50 frames: 25 spread across an El Clasico broadcast (wide shots, close-ups, VAR screens) and 25
+from the CC BY-SA amateur clip used for the README demo. yolo11x at 1280 px drafted boxes for people
+and the ball; every frame was then checked by eye. 34 draft boxes were removed (spectators,
+on-screen graphics and headshots, stewards behind the boards, a duplicate, false balls) and one
+missed goalkeeper added. Result: 722 people, 19 balls. These are checked machine labels, not ground
+truth: small far-away people and some balls are unlabelled. Scored with ultralytics `val` at 640 px.
+
+| Model | mAP50 | mAP50-95 | Person AP50 / AP50-95 | Ball AP50 / AP50-95 | CPU ms/frame |
+|---|---|---|---|---|---|
+| yolov8n | 0.575 | 0.374 | 0.846 / 0.510 | 0.305 / 0.238 | 29.6 |
+| yolo11n | 0.560 | 0.380 | 0.839 / 0.532 | 0.281 / 0.228 | 66.7 |
+| yolo26n | 0.663 | 0.436 | 0.847 / 0.541 | 0.479 / 0.331 | 44.2 |
+
+yolo26n finds the ball clearly better and people slightly better, at about 1.5x the CPU time of
+yolov8n. With 19 balls the ball numbers are rough. No code default changed: the CLI and services
+take the checkpoint you pass.
