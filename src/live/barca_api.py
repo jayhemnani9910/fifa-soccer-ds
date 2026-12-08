@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -24,6 +23,7 @@ from src import __version__
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
 from src.live.rtsp_capture import RTSPCapture
 from src.pipeline_orchestrator import WeightsNotConfiguredError, describe_weights_problem
+from src.utils.api_keys import match_api_key, parse_api_keys
 from src.utils.network_security import redact_url_credentials, validate_rtsp_target
 
 LOGGER = logging.getLogger(__name__)
@@ -93,9 +93,9 @@ class BarcaAPIServer:
         @self.app.middleware("http")
         async def api_key_middleware(request: Request, call_next):
             """Require the API key on every non-public route when one is configured."""
-            if self.api_key and request.url.path not in PUBLIC_PATHS:
-                supplied_key = request.headers.get("X-API-Key", "")
-                if not secrets.compare_digest(supplied_key.encode(), self.api_key.encode()):
+            keys = parse_api_keys(self.api_key)
+            if keys and request.url.path not in PUBLIC_PATHS:
+                if match_api_key(request.headers.get("X-API-Key", ""), keys) is None:
                     return JSONResponse(
                         status_code=401, content={"detail": "Invalid or missing API key"}
                     )

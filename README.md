@@ -170,6 +170,10 @@ export API_REQUIRE_KEY=true
 export API_KEY='generate-a-long-random-secret-outside-the-repository'
 ```
 
+`API_KEY` can hold several keys separated by commas, one per client. On the batch API each key sees
+and cancels only the tasks it created, and gets its own rate limit. Without keys, limits count per
+client address.
+
 Set `CORS_ALLOWED_ORIGINS` explicitly, and leave private RTSP addresses off unless you have a narrow
 allowlist. CORS is not authentication. The task store lives in one process and is bounded, so it
 won't work for durable multi-worker jobs.

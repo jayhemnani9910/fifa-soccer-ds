@@ -8,7 +8,6 @@ import asyncio
 import logging
 import math
 import os
-import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -36,6 +35,7 @@ from src.schemas import (
     YouTubeAnalysisRequest,
     validate_youtube_url,
 )
+from src.utils.api_keys import match_api_key, parse_api_keys
 from src.utils.monitoring import get_gpu_memory_usage, get_system_metrics
 from src.utils.output_paths import validate_output_name
 
@@ -43,9 +43,16 @@ from src.utils.output_paths import validate_output_name
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
+def _rate_limit_key(request: Request) -> str:
+    """Count requests per API key when keys are configured, else per client address."""
+    client_id = getattr(request.state, "client_id", None)
+    return f"key:{client_id}" if client_id else get_remote_address(request)
+
+
 # Rate limiting configuration
 # Default: 10 requests per minute for analysis, 60 requests per minute for reads
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=_rate_limit_key)
 
 
 # In-process task state. Multi-worker deployments must replace this with a
@@ -175,14 +182,28 @@ app.add_middleware(
 
 @app.middleware("http")
 async def api_key_middleware(request: Request, call_next):
-    """Require an API key for non-public routes when one is configured."""
+    """Require an API key for non-public routes when keys are configured.
+
+    ``API_KEY`` may hold several comma-separated keys. Each key sees only the
+    tasks it created and has its own rate-limit budget.
+    """
     public_paths = {"/", "/health", "/ready", "/docs", "/redoc", "/openapi.json"}
-    if API_KEY and request.url.path not in public_paths:
-        supplied_key = request.headers.get("X-API-Key", "")
-        # Bytes, not str: compare_digest raises TypeError on non-ASCII str.
-        if not secrets.compare_digest(supplied_key.encode(), API_KEY.encode()):
+    keys = parse_api_keys(API_KEY)
+    request.state.client_id = None
+    if keys and request.url.path not in public_paths:
+        client_id = match_api_key(request.headers.get("X-API-Key", ""), keys)
+        if client_id is None:
             return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+        request.state.client_id = client_id
     return await call_next(request)
+
+
+def _owned_task(request: Request, task_id: str) -> TaskStatus:
+    """Return the caller's task; another key's task is reported as not found."""
+    task = task_storage.get(task_id)
+    if task is None or task.owner != getattr(request.state, "client_id", None):
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
 
 
 class AnalyzeRequest(BaseModel):
@@ -348,6 +369,7 @@ async def analyze_video(request: Request, req: AnalyzeRequest):
             progress=0.0,
             created_at=_utcnow(),
             updated_at=_utcnow(),
+            owner=request.state.client_id,
         )
 
         # Store task
@@ -379,12 +401,9 @@ async def analyze_video(request: Request, req: AnalyzeRequest):
 
 
 @app.get("/tasks/{task_id}", response_model=TaskResponse)
-async def get_task_status(task_id: str):
+async def get_task_status(request: Request, task_id: str):
     """Get status of analysis task."""
-    if task_id not in task_storage:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    task = task_storage[task_id]
+    task = _owned_task(request, task_id)
 
     return TaskResponse(
         task_id=task.task_id,
@@ -400,11 +419,13 @@ async def get_task_status(task_id: str):
 
 @app.get("/tasks", response_model=list[TaskResponse])
 async def list_tasks(
+    request: Request,
     status: str | None = Query(None, description="Filter by status"),
     limit: int = Query(50, ge=1, le=100, description="Maximum number of tasks to return"),
 ):
-    """List analysis tasks."""
-    tasks = list(task_storage.values())
+    """List the caller's analysis tasks."""
+    client_id = request.state.client_id
+    tasks = [task for task in task_storage.values() if task.owner == client_id]
 
     # Filter by status if specified
     if status:
@@ -432,12 +453,9 @@ async def list_tasks(
 
 
 @app.delete("/tasks/{task_id}")
-async def cancel_task(task_id: str):
+async def cancel_task(request: Request, task_id: str):
     """Cancel a running analysis task."""
-    if task_id not in task_storage:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    task = task_storage[task_id]
+    task = _owned_task(request, task_id)
 
     if task.status in ["completed", "error", "cancelled"]:
         raise HTTPException(status_code=400, detail=f"Cannot cancel task in status: {task.status}")
@@ -691,12 +709,9 @@ async def get_tactical_info():
 
 
 @app.get("/tactical/results/{task_id}", response_model=dict[str, Any])
-async def get_tactical_results(task_id: str):
+async def get_tactical_results(request: Request, task_id: str):
     """Get tactical analytics results for a completed analysis task."""
-    if task_id not in task_storage:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    task = task_storage[task_id]
+    task = _owned_task(request, task_id)
 
     if task.status != "completed":
         raise HTTPException(status_code=400, detail=f"Task not completed (status: {task.status})")

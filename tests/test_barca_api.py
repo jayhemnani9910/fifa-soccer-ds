@@ -220,6 +220,25 @@ async def test_configured_api_key_protects_stream_routes() -> None:
         assert allowed.status_code == 200
 
 
+@pytest.mark.anyio
+async def test_live_api_accepts_any_listed_key() -> None:
+    server = BarcaAPIServer(
+        detector_factory=FakeDetector,
+        capture_factory=FakeCapture,
+        target_validator=lambda _url: None,
+        api_key="first-key, second-key",
+    )  # type: ignore[arg-type]
+    transport = httpx.ASGITransport(app=server.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.get("/checkpoint", headers={"X-API-Key": "first-key"})
+        second = await client.get("/checkpoint", headers={"X-API-Key": "second-key"})
+        whole = await client.get("/checkpoint", headers={"X-API-Key": "first-key, second-key"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert whole.status_code == 401
+
+
 def test_api_key_is_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("API_KEY", "from-env")
     assert BarcaAPIServer().api_key == "from-env"

@@ -330,6 +330,8 @@ class TaskStatus(BaseModel):
     # Results (when completed)
     results: PipelineOutput | None = Field(default=None, description="Analysis results")
     error_details: str | None = Field(default=None, description="Error details if failed")
+    # Hash id of the API key that created the task; None when no keys are configured.
+    owner: str | None = Field(default=None, exclude=True, description="Creating API key id")
 
 
 # Configuration validation schemas
