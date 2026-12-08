@@ -330,3 +330,5 @@ torch-geometric 2.8.1, ultralytics 8.4.230, uvicorn 0.56.0, yt-dlp 2026.12.6. Ch
 `fifa-pipeline` run on 20 frames (213 detections, was 220 on ultralytics 8.4.100).
 Held back: majors (opencv-python 5, mypy 2, librosa 1, av 19, cryptography 51, ruff 0.17) and the
 tied groups (torch/torchvision, numpy/scipy/scikit-learn, fastapi/pydantic), which need their own pass.
+FastAPI 0.165.2 with Pydantic 2.14.4 (Starlette 1.10.0 resolved) moved together: `uv pip check`,
+mypy, pytest (266 passed).
