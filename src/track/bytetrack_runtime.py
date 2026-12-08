@@ -173,8 +173,8 @@ class ByteTrackRuntime:
         min_confidence: float = 0.25,
         distance_threshold: float = 80.0,
         max_age: int = 15,
-        max_track_id: int = 10000,  # Prevent ID overflow
-        id_reuse_delay: int = 30,  # Frames before ID reuse
+        max_track_id: int | None = None,
+        id_reuse_delay: int | None = None,
     ) -> None:
         self.min_confidence = min_confidence
         self.distance_threshold = distance_threshold
@@ -185,12 +185,17 @@ class ByteTrackRuntime:
             raise ValueError("min_confidence must be within [0, 1]")
         if not math.isfinite(distance_threshold) or distance_threshold <= 0:
             raise ValueError("distance_threshold must be a positive finite value")
-        if max_age < 0 or max_track_id < 1 or id_reuse_delay < 0:
+        if (
+            max_age < 0
+            or (max_track_id is not None and max_track_id < 1)
+            or (id_reuse_delay is not None and id_reuse_delay < 0)
+        ):
             raise ValueError(
                 "max_age/id_reuse_delay must be non-negative and max_track_id positive"
             )
 
-        # Enhanced ID management with reuse pool
+        # IDs are never reused unless id_reuse_delay is set: a recycled ID would merge two
+        # different objects in track counts, team lookups and graph edges.
         self._next_track_id = 0
         self._id_pool: deque[int] = deque()  # Reusable IDs
         self._id_release_time: dict[int, int] = {}  # Track when IDs become available
@@ -327,7 +332,7 @@ class ByteTrackRuntime:
         current_frame = getattr(self, "_current_frame", 0)
 
         # Check for reusable IDs first
-        if self._id_pool:
+        if self.id_reuse_delay is not None and self._id_pool:
             # Check if enough time has passed for reuse
             reusable_ids = []
             for track_id in self._id_pool:
@@ -345,7 +350,7 @@ class ByteTrackRuntime:
                 return track_id
 
         # Allocate new ID if no reusable ones available
-        if self._next_track_id < self.max_track_id:
+        if self.max_track_id is None or self._next_track_id < self.max_track_id:
             track_id = self._next_track_id
             self._next_track_id += 1
         else:
@@ -359,12 +364,16 @@ class ByteTrackRuntime:
 
     def _release_track_id(self, track_id: int, current_frame: int) -> None:
         """Release track ID back to pool after delay."""
+        if self.id_reuse_delay is None:
+            return
         if track_id not in self._id_pool:
             self._id_pool.append(track_id)
             self._id_release_time[track_id] = current_frame
 
             # Limit pool size to prevent memory leaks
-            max_pool_size = max(1, min(100, self.max_track_id // 10))
+            max_pool_size = (
+                100 if self.max_track_id is None else max(1, min(100, self.max_track_id // 10))
+            )
             while len(self._id_pool) > max_pool_size:
                 old_id = self._id_pool.popleft()
                 if old_id in self._id_release_time:
