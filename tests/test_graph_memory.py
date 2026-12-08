@@ -102,7 +102,7 @@ class TestGraphMemory:
         result_no_temp = build_track_graph_optimized(track_windows, include_temporal_edges=False)
 
         # Should have fewer edges
-        assert result_no_temp["edge_index"].shape[1] <= result["edge_index"].shape[1]
+        assert result_no_temp["edge_index"].shape[1] < result["edge_index"].shape[1]
 
     def _create_mock_tracks(
         self, num_frames: int, tracks_per_frame: int, with_temporal: bool = False
