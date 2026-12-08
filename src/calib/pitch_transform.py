@@ -15,6 +15,8 @@ from typing import Literal
 
 import numpy as np
 
+from src.calib.homography import HomographyCalibrator
+
 LOGGER = logging.getLogger(__name__)
 
 # FIFA standard pitch dimensions
@@ -198,6 +200,17 @@ class PitchCoordinateTransformer:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError("Calibration file must contain a JSON object")
+
+        if "homography_matrix" not in data and "homography" in data:
+            # Written by HomographyCalibrator.save_calibration: load it there so the
+            # reprojection check runs, then use its image-to-world matrix.
+            calibrator = HomographyCalibrator.load_calibration(path)
+            if calibrator.H_inv is None or calibrator.image_shape is None:
+                raise ValueError("Calibration file has an invalid schema")
+            length, width = calibrator.pitch_dimensions
+            return cls.from_homography_matrix(
+                calibrator.H_inv, calibrator.image_shape, length, width
+            )
 
         try:
             matrix = np.asarray(data["homography_matrix"], dtype=np.float64)
