@@ -71,3 +71,56 @@ def test_training_rejects_invalid_hyperparameters(kwargs, message) -> None:
 def test_training_requires_a_non_empty_validation_split() -> None:
     with pytest.raises(ValueError, match="at least two graphs"):
         train_gcn.run_training(_dataset_mock(length=1), enable_mlflow=False)
+
+
+class _TinyGraphs(InMemoryDataset):
+    def __init__(self, graphs) -> None:
+        super().__init__(root=None)
+        self.data, self.slices = self.collate(graphs)
+
+
+def _node_labelled_graphs(count: int = 4, nodes: int = 6):
+    import torch
+    from torch_geometric.data import Data
+
+    generator = torch.Generator().manual_seed(0)
+    edge_index = torch.tensor([[0, 1, 2, 3, 4], [1, 2, 3, 4, 5]], dtype=torch.long)
+    return [
+        Data(
+            x=torch.randn(nodes, 4, generator=generator),
+            edge_index=edge_index,
+            y=torch.tensor([0, 1, 2, 0, 1, 2]),
+        )
+        for _ in range(count)
+    ]
+
+
+def test_trained_checkpoint_loads_in_the_pipeline_predictor(tmp_path) -> None:
+    from src.graph.gcn_position_classifier import PositionClassifier, predict_positions
+
+    graphs = _node_labelled_graphs()
+    model, history = train_gcn.run_training(
+        _TinyGraphs(graphs),
+        epochs=2,
+        batch_size=2,
+        device="cpu",
+        checkpoint_dir=tmp_path,
+        enable_mlflow=False,
+    )
+
+    assert isinstance(model, PositionClassifier)
+    assert len(history["val_acc"]) == 2
+    predictions = predict_positions(graphs[0], tmp_path / "best_model.pt")
+    assert len(predictions) == 6
+    assert {entry["label"] for entry in predictions} <= {0, 1, 2}
+
+
+def test_training_rejects_graph_level_labels() -> None:
+    import torch
+
+    graphs = _node_labelled_graphs()
+    for graph in graphs:
+        graph.y = torch.tensor([1])
+
+    with pytest.raises(ValueError, match="one label per node"):
+        train_gcn.run_training(_TinyGraphs(graphs), epochs=1, device="cpu", enable_mlflow=False)

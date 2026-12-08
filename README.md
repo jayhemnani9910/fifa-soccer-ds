@@ -73,7 +73,7 @@ FastAPI live service  ─> RTSP capture + detector/tracker ─> current detectio
 | `fifa-pipeline` | Frame directory or YouTube pipeline (`python -m src.pipeline_full`) |
 | `fifa-detect` | Detection on one image or local video (`python -m src.detect.infer`) |
 | `fifa-live` | Camera, file or explicitly allowed RTSP input (`python -m src.live.run_live`) |
-| `fifa-train-gnn` | GraphSAGE training from a trusted PyG dataset (`python -m src.models.train_gcn`) |
+| `fifa-train-gnn` | Trains the position classifier that `--gnn-weights` loads, from a trusted PyG dataset with one label per node (`python -m src.models.train_gcn`) |
 | `src.api.main:app` | Batch YouTube analysis API |
 | `src.main:app` | Live stream control API |
 
