@@ -47,12 +47,15 @@ Stop a run with Ctrl+C and it exits with 130 and marks the summary `"interrupted
 the counts for the frames it reached.
 
 The demo above is a real run, using 12 seconds of an amateur match at 10 fps and the stock
-`yolov8n.pt`. It gave 120 frames, 1951 detections, 43 track IDs, and a graph with 372 nodes and 1132
-edges. It took 13 seconds on my laptop CPU (i7-11370H). That is one run, not a benchmark.
+`yolov8n.pt` at confidence 0.25. It gave 120 frames, 1728 detections, 62 track IDs, and a graph with
+371 nodes and 990 edges. It took about 10 seconds on my laptop CPU (i7-11370H). That is one run, not
+a benchmark.
 
-Look at the 43 before trusting the tracks. No frame in that run had more than 20 tracks, so IDs
-break and restart. Stock YOLOv8 also boxes every person, including referees and
-people on the sideline.
+Look at the 62 before trusting the tracks. No frame in that run had more than 20 tracks, so IDs
+break and restart: `track_quality` shows 3.1 IDs per on-screen track and a median of 17 frames per
+ID. An earlier version of this demo said 43 IDs. The tracker then reused freed IDs, which merged
+different players under one number and hid the breaks. Stock YOLOv8 also boxes every person,
+including referees and people on the sideline.
 
 ## How it works
 
