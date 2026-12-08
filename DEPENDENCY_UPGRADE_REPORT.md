@@ -332,3 +332,7 @@ Held back: majors (opencv-python 5, mypy 2, librosa 1, av 19, cryptography 51, r
 tied groups (torch/torchvision, numpy/scipy/scikit-learn, fastapi/pydantic), which need their own pass.
 FastAPI 0.165.2 with Pydantic 2.14.4 (Starlette 1.10.0 resolved) moved together: `uv pip check`,
 mypy, pytest (266 passed).
+NumPy 2.5.5, SciPy 1.18.1 and scikit-learn 1.9.1 moved together, OpenCV kept at 4.13 (5.x is a
+major). NumPy 2.5 stubs type `tolist()` as floats, so `src/eval/metrics.py` `confusion_matrix` now
+works on plain ints; a new test pins its output and passes on both old and new code. `uv pip check`,
+mypy, pytest pass.
