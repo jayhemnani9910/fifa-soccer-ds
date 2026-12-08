@@ -23,6 +23,9 @@ LOGGER = logging.getLogger(__name__)
 PITCH_LENGTH = 105.0  # meters
 PITCH_WIDTH = 68.0  # meters
 _MAX_CALIBRATION_FILE_BYTES = 1_048_576
+# Players at throw-ins and corners stand just outside the lines. A point further out than
+# this means the homography does not fit that part of the frame.
+OFF_PITCH_MARGIN_M = 3.0
 
 
 def _validated_image_shape(image_shape: tuple[int, int]) -> tuple[int, int]:
@@ -50,6 +53,7 @@ class PitchCoordinates:
     y: float  # 0 = left touchline, 1 = right touchline (normalized)
     x_meters: float = 0.0
     y_meters: float = 0.0
+    on_pitch: bool = True
 
 
 class PitchCoordinateTransformer:
@@ -271,12 +275,18 @@ class PitchCoordinateTransformer:
             world_point = self._apply_homography(np.array([px, py]), self._homography_matrix)
             x_meters, y_meters = world_point
 
+            on_pitch = bool(
+                -OFF_PITCH_MARGIN_M <= x_meters <= self.pitch_length + OFF_PITCH_MARGIN_M
+                and -OFF_PITCH_MARGIN_M <= y_meters <= self.pitch_width + OFF_PITCH_MARGIN_M
+            )
+
             # Normalize to [0, 1]
             x_norm = np.clip(x_meters / self.pitch_length, 0, 1)
             y_norm = np.clip(y_meters / self.pitch_width, 0, 1)
 
         else:
             # Identity mode - simple normalization
+            on_pitch = True
             height, width = self.image_shape
             x_norm = np.clip(px / width, 0, 1)
             y_norm = np.clip(py / height, 0, 1)
@@ -286,7 +296,11 @@ class PitchCoordinateTransformer:
             y_meters = y_norm * self.pitch_width
 
         return PitchCoordinates(
-            x=float(x_norm), y=float(y_norm), x_meters=float(x_meters), y_meters=float(y_meters)
+            x=float(x_norm),
+            y=float(y_norm),
+            x_meters=float(x_meters),
+            y_meters=float(y_meters),
+            on_pitch=on_pitch,
         )
 
     def pitch_to_pixel(
@@ -320,15 +334,17 @@ class PitchCoordinateTransformer:
             py = (y / self.pitch_width) * height
             return float(px), float(py)
 
-    def bbox_to_pitch_position(self, bbox: list[float], use_foot_point: bool = True) -> np.ndarray:
-        """Convert bounding box to pitch position.
+    def bbox_to_pitch_coordinates(
+        self, bbox: list[float], use_foot_point: bool = True
+    ) -> PitchCoordinates:
+        """Convert bounding box to pitch coordinates.
 
         Args:
             bbox: Bounding box [x1, y1, x2, y2] in pixels.
             use_foot_point: If True, use bottom-center (foot position).
 
         Returns:
-            Normalized position as numpy array [x, y].
+            PitchCoordinates, with on_pitch False when the point lands off the pitch.
         """
         if len(bbox) != 4 or not np.isfinite(np.asarray(bbox, dtype=np.float64)).all():
             raise ValueError("bbox must contain four finite coordinates")
@@ -345,7 +361,11 @@ class PitchCoordinateTransformer:
             pixel_x = (x1 + x2) / 2
             pixel_y = (y1 + y2) / 2
 
-        coords = self.pixel_to_pitch((pixel_x, pixel_y))
+        return self.pixel_to_pitch((pixel_x, pixel_y))
+
+    def bbox_to_pitch_position(self, bbox: list[float], use_foot_point: bool = True) -> np.ndarray:
+        """Convert bounding box to a normalized pitch position [x, y]."""
+        coords = self.bbox_to_pitch_coordinates(bbox, use_foot_point)
         return np.array([coords.x, coords.y], dtype=np.float32)
 
     def compute_velocity(

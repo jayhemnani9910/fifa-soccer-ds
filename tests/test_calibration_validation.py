@@ -144,3 +144,19 @@ def test_transformer_rejects_a_calibrator_file_with_bad_reprojection(tmp_path) -
 
     with pytest.raises(ValueError, match="poor quality"):
         PitchCoordinateTransformer.from_saved_calibration(path)
+
+
+def test_points_far_outside_the_pitch_are_flagged_not_clipped() -> None:
+    transformer = PitchCoordinateTransformer.from_homography_matrix(
+        np.eye(3), image_shape=(720, 1280), pitch_length=105.0, pitch_width=68.0
+    )
+
+    inside = transformer.pixel_to_pitch((50.0, 30.0))
+    near_line = transformer.pixel_to_pitch((106.0, -1.0))
+    far_out = transformer.pixel_to_pitch((115.0, 30.0))
+
+    assert inside.on_pitch is True
+    assert near_line.on_pitch is True
+    assert far_out.on_pitch is False
+    assert far_out.x_meters == pytest.approx(115.0)
+    assert transformer.bbox_to_pitch_coordinates([110.0, 0.0, 120.0, 30.0]).on_pitch is False

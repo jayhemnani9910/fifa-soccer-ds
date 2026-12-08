@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 try:  # pragma: no cover - optional dependency
@@ -611,6 +612,7 @@ def process_frames_directory(
                 team_assignments = {}
 
             # Compute tactical analytics for each frame
+            off_pitch_positions = 0
             for tracklets in track_history:
                 frame_id = tracklets.frame_id
 
@@ -621,8 +623,13 @@ def process_frames_directory(
                     if class_name not in ("person", "player", ""):
                         continue
 
-                    # Get position from bbox
-                    position = transformer.bbox_to_pitch_position(track.bbox)
+                    # A foot point far off the pitch means the homography does not fit this
+                    # part of the frame. Clipping it to the touchline would invent a position.
+                    coords = transformer.bbox_to_pitch_coordinates(track.bbox)
+                    if not coords.on_pitch:
+                        off_pitch_positions += 1
+                        continue
+                    position = np.array([coords.x, coords.y], dtype=np.float32)
 
                     # A player's horizontal location is not evidence of team identity.
                     # Omit unknown assignments instead of contaminating tactical metrics.
@@ -676,6 +683,7 @@ def process_frames_directory(
                         "avg_home_control_pct": round(avg_home_control, 2),
                         "avg_away_control_pct": round(avg_away_control, 2),
                         "num_frames_analyzed": len(tactical_results),
+                        "off_pitch_positions_skipped": off_pitch_positions,
                     },
                     "frames": [
                         {
