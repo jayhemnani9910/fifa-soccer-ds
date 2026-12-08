@@ -99,6 +99,7 @@ def api_server():  # type: ignore[no-untyped-def]
         detector_factory=fake_detector_factory,
         capture_factory=fake_capture_factory,
         target_validator=lambda _url: None,
+        api_key=None,
     )  # type: ignore[arg-type]
     server.checkpoint_metadata = {"commit": "abc123", "mAP@0.5": 0.52, "data_version": 3}
     yield server
