@@ -34,7 +34,7 @@ except ImportError:
 
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
 from src.graph.build_graph import build_track_graph
-from src.schemas import validate_youtube_url
+from src.schemas import DEFAULT_DETECTION_CONFIDENCE, validate_youtube_url
 from src.track.bytetrack_runtime import ByteTrackRuntime, Tracklets
 from src.track.pipeline import filter_detections
 from src.utils.mlflow_helper import start_run
@@ -1295,7 +1295,10 @@ def main() -> None:
         # Model options
         parser.add_argument("--weights", type=str, default="yolov8n.pt", help="YOLO weights file")
         parser.add_argument(
-            "--confidence", type=float, default=0.4, help="Detection confidence threshold"
+            "--confidence",
+            type=float,
+            default=DEFAULT_DETECTION_CONFIDENCE,
+            help="Detection confidence threshold",
         )
         parser.add_argument(
             "--min-confidence", type=float, default=0.25, help="Minimum confidence for tracking"

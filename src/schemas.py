@@ -28,6 +28,8 @@ _YOUTUBE_HOSTS = frozenset(
     }
 )
 _YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
+# YOLO confidence used by the CLI and the batch API unless a request sets its own.
+DEFAULT_DETECTION_CONFIDENCE = 0.4
 
 
 def extract_youtube_video_id(url: str) -> str:
@@ -283,7 +285,10 @@ class YouTubeAnalysisRequest(BaseModel):
         default=False, description="Include optional Whisper/librosa audio analysis"
     )
     confidence_threshold: float = Field(
-        default=0.75, ge=0, le=1, description="Detection confidence threshold"
+        default=DEFAULT_DETECTION_CONFIDENCE,
+        ge=0,
+        le=1,
+        description="Detection confidence threshold",
     )
 
     # Advanced options
@@ -522,6 +527,7 @@ def validate_video_metadata(metadata: BaseModel | dict[str, Any]) -> dict[str, A
 
 # Export all schemas
 __all__ = [
+    "DEFAULT_DETECTION_CONFIDENCE",
     "DetectionBox",
     "PlayerTrack",
     "SoccerEvent",

@@ -276,3 +276,24 @@ def test_legacy_module_exports_canonical_app() -> None:
     from src.api.youtube_endpoints import app
 
     assert app is api.app
+
+
+def test_detection_confidence_default_matches_the_cli(capsys, monkeypatch) -> None:
+    import re
+    import sys
+
+    from src import pipeline_full
+    from src.schemas import DEFAULT_DETECTION_CONFIDENCE, YouTubeAnalysisRequest
+
+    monkeypatch.setattr(sys, "argv", ["fifa-pipeline", "--help"])
+    with pytest.raises(SystemExit):
+        pipeline_full.main()
+    help_text = " ".join(capsys.readouterr().out.split())
+    cli_default = re.search(r"Detection confidence threshold \(default: ([0-9.]+)\)", help_text)
+    api_default = api.AnalyzeRequest(youtube_url="https://youtu.be/dQw4w9WgXcQ")
+    schema_default = YouTubeAnalysisRequest(url="https://youtu.be/dQw4w9WgXcQ")
+
+    assert cli_default is not None
+    assert float(cli_default.group(1)) == DEFAULT_DETECTION_CONFIDENCE
+    assert api_default.confidence_threshold == DEFAULT_DETECTION_CONFIDENCE
+    assert schema_default.confidence_threshold == DEFAULT_DETECTION_CONFIDENCE
