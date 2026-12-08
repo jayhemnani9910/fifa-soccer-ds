@@ -158,6 +158,7 @@ class PipelineOrchestrator:
             min_confidence=request.confidence_threshold,
             gnn_weights=os.getenv("GNN_WEIGHTS", ""),
             max_frames=max_frames,
+            frame_rate=request.frame_rate,
             enable_tactical_analytics=bool(
                 self.config.get("analytics", {}).get("enable_tactical", False)
             ),

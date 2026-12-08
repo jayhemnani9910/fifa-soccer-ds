@@ -47,12 +47,15 @@ Stop a run with Ctrl+C and it exits with 130 and marks the summary `"interrupted
 the counts for the frames it reached.
 
 The demo above is a real run, using 12 seconds of an amateur match at 10 fps and the stock
-`yolov8n.pt`. It gave 120 frames, 1951 detections, 43 track IDs, and a graph with 372 nodes and 1132
-edges. It took 13 seconds on my laptop CPU (i7-11370H). That is one run, not a benchmark.
+`yolov8n.pt` at confidence 0.25. It gave 120 frames, 1728 detections, 62 track IDs, and a graph with
+371 nodes and 990 edges. It took about 10 seconds on my laptop CPU (i7-11370H). That is one run, not
+a benchmark.
 
-Look at the 43 before trusting the tracks. No frame in that run had more than 20 tracks, so IDs
-break and restart. Stock YOLOv8 also boxes every person, including referees and
-people on the sideline.
+Look at the 62 before trusting the tracks. No frame in that run had more than 20 tracks, so IDs
+break and restart: `track_quality` shows 3.1 IDs per on-screen track and a median of 17 frames per
+ID. An earlier version of this demo said 43 IDs. The tracker then reused freed IDs, which merged
+different players under one number and hid the breaks. Stock YOLOv8 also boxes every person,
+including referees and people on the sideline.
 
 ## How it works
 
@@ -73,7 +76,7 @@ FastAPI live service  ─> RTSP capture + detector/tracker ─> current detectio
 | `fifa-pipeline` | Frame directory or YouTube pipeline (`python -m src.pipeline_full`) |
 | `fifa-detect` | Detection on one image or local video (`python -m src.detect.infer`) |
 | `fifa-live` | Camera, file or explicitly allowed RTSP input (`python -m src.live.run_live`) |
-| `fifa-train-gnn` | GraphSAGE training from a trusted PyG dataset (`python -m src.models.train_gcn`) |
+| `fifa-train-gnn` | Trains the position classifier that `--gnn-weights` loads, from a trusted PyG dataset with one label per node (`python -m src.models.train_gcn`) |
 | `src.api.main:app` | Batch YouTube analysis API |
 | `src.main:app` | Live stream control API |
 
@@ -136,6 +139,22 @@ fifa-pipeline \
   --calibration-path /path/to/calibration.json
 ```
 
+The calibration fits every frame by default (`--calibration-mode static`), which is right only for
+a fixed camera. For a broadcast camera that pans and zooms, calibrate the first frame and pass
+`--calibration-mode track`. Each frame is then matched to the first on pitch texture, with the
+detected players masked out. A camera cut, or a frame that cannot be matched, ends tracking: that
+frame and every later one are skipped in the tactical output and counted in
+`uncalibrated_frames_skipped`. `tactical/calibration_track.json` lists each frame's status and
+matrix.
+
+How well it follows the camera, measured on one 50-frame ESPN highlights shot of a zooming pan
+with the first frame calibrated by hand: at the last frame, five hand-marked pitch points are off
+by 1.65 m on average (static: 11.2 m). The error is uneven. Points on the far side are within
+about 1 m, but the penalty box corner nearest the camera is 4.3 m off, because the near grass has
+few features to track. The cut that follows the shot was caught. It runs at about 23 ms a frame on
+CPU. The painted lines are not used to correct drift: two ways of snapping to them were tried and
+both made this shot worse.
+
 PyTorch and PyG files can hold executable pickle payloads. The GNN training CLI therefore requires
 `--trust-pickled-dataset`, so use it only on data you made or checked. Ultralytics restricted
 checkpoint loading is on by default.
@@ -170,6 +189,10 @@ export API_REQUIRE_KEY=true
 export API_KEY='generate-a-long-random-secret-outside-the-repository'
 ```
 
+`API_KEY` can hold several keys separated by commas, one per client. On the batch API each key sees
+and cancels only the tasks it created, and gets its own rate limit. Without keys, limits count per
+client address.
+
 Set `CORS_ALLOWED_ORIGINS` explicitly, and leave private RTSP addresses off unless you have a narrow
 allowlist. CORS is not authentication. The task store lives in one process and is bounded, so it
 won't work for durable multi-worker jobs.
@@ -178,6 +201,8 @@ won't work for durable multi-worker jobs.
 
 - The batch workflow only accepts explicit HTTPS YouTube video hosts and IDs.
 - Download size and duration are capped by config.
+- A task analyses `frame_rate` frames per second (default 1) from the start of the video, up to
+  `processing.max_frames` (300), so tracks follow consecutive frames.
 - Public live APIs reject private and link-local RTSP targets unless you allow them.
 - Output names stay under `ANALYSIS_OUTPUT_ROOT`.
 - Media and model provenance, retention, privacy and licensing are up to you.

@@ -89,6 +89,38 @@ async def test_configured_api_key_protects_non_public_routes(
     assert accepted.status_code == 200
 
 
+async def test_each_api_key_sees_only_its_own_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api, "API_KEY", "key-alice, key-bob")
+    alice = {"X-API-Key": "key-alice"}
+    bob = {"X-API-Key": "key-bob"}
+    async with httpx.AsyncClient(transport=_transport(), base_url="http://test") as client:
+        created = await client.post(
+            "/analyze",
+            json={"youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+            headers=alice,
+        )
+        assert created.status_code == 200
+        task_id = created.json()["task_id"]
+        await asyncio.sleep(0)
+
+        own = await client.get(f"/tasks/{task_id}", headers=alice)
+        other = await client.get(f"/tasks/{task_id}", headers=bob)
+        other_cancel = await client.delete(f"/tasks/{task_id}", headers=bob)
+        other_tactical = await client.get(f"/tactical/results/{task_id}", headers=bob)
+        alice_list = await client.get("/tasks", headers=alice)
+        bob_list = await client.get("/tasks", headers=bob)
+        wrong_key = await client.get("/tasks", headers={"X-API-Key": "key-alice,key-bob"})
+
+    assert own.status_code == 200
+    assert other.status_code == 404
+    assert other_cancel.status_code == 404
+    assert other_tactical.status_code == 404
+    assert [task["task_id"] for task in alice_list.json()] == [task_id]
+    assert bob_list.json() == []
+    assert wrong_key.status_code == 401
+    assert "key-alice" not in api.task_storage[task_id].model_dump_json()
+
+
 async def test_tactical_compute_validates_teams_positions_and_grid_limits() -> None:
     async with httpx.AsyncClient(transport=_transport(), base_url="http://test") as client:
         one_team = await client.post(

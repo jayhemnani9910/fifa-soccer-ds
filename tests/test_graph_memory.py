@@ -1,15 +1,12 @@
 """Test memory-optimized graph construction."""
 
+import random
 from unittest.mock import Mock
 
 import pytest
 import torch
 
-from src.graph.build_graph import (
-    build_track_graph,
-    build_track_graph_optimized,
-    estimate_graph_memory,
-)
+from src.graph.build_graph import build_track_graph, estimate_graph_memory
 
 
 class TestGraphMemory:
@@ -41,35 +38,27 @@ class TestGraphMemory:
             estimate_graph_memory(10, avg_degree=-1)
 
     def test_small_graph_memory(self):
-        """Test graph construction with small number of nodes."""
-        # Create mock track data
+        """Every track in a small window becomes a node, and edges are undirected."""
         track_windows = self._create_mock_tracks(20, 30)
 
-        # Test original function
-        result1 = build_track_graph(track_windows, window=30, distance_threshold=80.0)
+        result = build_track_graph(track_windows, window=30, distance_threshold=80.0)
 
-        # Test optimized function
-        result2 = build_track_graph_optimized(track_windows, window=30, distance_threshold=80.0)
-
-        # Both should have similar structure
-        assert result1["x"].shape[0] == result2["x"].shape[0]
-        assert (
-            result1["edge_index"].shape[1] <= result2["edge_index"].shape[1] * 1.2
-        )  # Allow some variation
+        assert result["x"].shape == (600, 4)
+        edges = set(map(tuple, result["edge_index"].t().tolist()))
+        assert edges
+        assert all((b, a) in edges for a, b in edges)
 
     def test_large_graph_memory_limit(self):
         """Test memory limits for large graphs."""
         # Create many tracks to trigger memory limits
         track_windows = self._create_mock_tracks(100, 150)  # Very large
 
-        # This should handle gracefully with limits
-        result = build_track_graph_optimized(
-            track_windows, window=30, distance_threshold=80.0, max_nodes_per_frame=50
-        )
+        result = build_track_graph(track_windows, window=30, distance_threshold=80.0)
 
-        # Should not exceed reasonable limits
-        assert result["x"].shape[0] <= 1500  # 30 frames * 50 nodes max
-        assert result["edge_index"].shape[1] < 10000  # Reasonable edge limit
+        # 1000-node cap; frames of 150 tracks are too dense for spatial edges,
+        # so only temporal edges remain.
+        assert result["x"].shape[0] == 1000
+        assert result["edge_index"].shape[1] < 10000
 
     def test_edge_cases(self):
         """Test edge cases for graph construction."""
@@ -79,13 +68,13 @@ class TestGraphMemory:
 
         # Single frame
         single_frame = self._create_mock_tracks(1, 5)
-        result = build_track_graph_optimized(single_frame)
+        result = build_track_graph(single_frame)
         assert result["x"].shape[0] == 5
         assert result["edge_index"].shape[1] >= 0
 
         # No spatial edges (large threshold)
         no_spatial = self._create_mock_tracks(2, 3)
-        result2 = build_track_graph_optimized(no_spatial, distance_threshold=0.0)
+        result2 = build_track_graph(no_spatial, distance_threshold=0.0)
         # Should still have temporal edges if enabled
         assert result2["edge_index"].shape[1] >= 0
 
@@ -93,13 +82,13 @@ class TestGraphMemory:
         """Test temporal edges are consistent."""
         track_windows = self._create_mock_tracks(10, 5, with_temporal=True)
 
-        result = build_track_graph_optimized(track_windows, include_temporal_edges=True)
+        result = build_track_graph(track_windows, include_temporal_edges=True)
 
         # Should have some temporal edges
         assert result["edge_index"].shape[1] > 0
 
         # Disable temporal edges
-        result_no_temp = build_track_graph_optimized(track_windows, include_temporal_edges=False)
+        result_no_temp = build_track_graph(track_windows, include_temporal_edges=False)
 
         # Should have fewer edges
         assert result_no_temp["edge_index"].shape[1] < result["edge_index"].shape[1]
@@ -135,32 +124,43 @@ class TestGraphMemory:
 class TestGraphMemoryIntegration:
     """Integration tests for memory optimization."""
 
-    def test_memory_comparison(self):
-        """Compare memory usage between original and optimized."""
-        # Create moderately large graph
+    def test_realistic_tracks_build_a_valid_graph(self):
+        """Moving tracks give a graph whose edges point at real nodes."""
+        random.seed(0)
         track_windows = self._create_realistic_tracks(50, 8)
 
-        # Original function (may be slow)
-        result_orig = build_track_graph(track_windows, window=30, distance_threshold=80.0)
+        result = build_track_graph(track_windows, window=30, distance_threshold=80.0)
 
-        # Optimized function
-        result_opt = build_track_graph_optimized(track_windows, window=30, distance_threshold=80.0)
+        num_nodes = result["x"].shape[0]
+        assert num_nodes > 0
+        assert result["edge_index"].shape[1] > 0
+        assert int(result["edge_index"].max()) < num_nodes
 
-        # Memory usage should be reasonable
-        orig_memory = result_orig["x"].numel() * 4 + result_orig["edge_index"].numel() * 4
-        opt_memory = result_opt["x"].numel() * 4 + result_opt["edge_index"].numel() * 4
+    def test_players_bunched_together_are_all_linked(self):
+        """22 players inside one 80 px radius form a complete spatial graph."""
+        frame = Mock()
+        frame.frame_id = 0
+        frame.items = []
+        for track_id in range(22):
+            track = Mock()
+            track.track_id = track_id
+            offset = track_id % 5 * 4
+            track.bbox = [400 + offset, 300 + track_id, 430 + offset, 360 + track_id]
+            frame.items.append(track)
 
-        # Optimized should use similar or less memory
-        assert opt_memory <= orig_memory * 1.5  # Allow some overhead
+        result = build_track_graph([frame], distance_threshold=80.0)
 
-        # Both should produce valid graphs
-        assert result_orig["x"].shape[0] > 0
-        assert result_opt["x"].shape[0] > 0
+        edges = result["edge_index"].t().tolist()
+        assert result["x"].shape[0] == 22
+        assert len(edges) == 22 * 21
+        assert len(set(map(tuple, edges))) == 22 * 21
+        assert all(a != b for a, b in edges)
+
+        capped = build_track_graph([frame], distance_threshold=80.0, max_spatial_edges=100)
+        assert capped["edge_index"].shape[1] == 100
 
     def _create_realistic_tracks(self, num_frames: int, avg_tracks: int):
         """Create more realistic track data."""
-        import random
-
         track_windows = []
         active_tracks = {}
 

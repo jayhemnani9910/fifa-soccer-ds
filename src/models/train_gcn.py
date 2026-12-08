@@ -1,4 +1,7 @@
-"""Training loop skeleton for the GraphSAGE classifier.
+"""Training loop for the per-node GraphSAGE position classifier.
+
+Checkpoints use the ``state_dict`` + ``meta`` format that ``predict_positions``
+and the pipeline's ``--gnn-weights`` load.
 
 This module provides:
 - Full training loop with validation and metrics tracking
@@ -29,7 +32,8 @@ from torch.utils.data import random_split
 from torch_geometric.data import InMemoryDataset
 
 from src.eval.metrics import accuracy, f1_score
-from src.models.gcn import GraphSAGENet, create_dataloader, forward_pass
+from src.graph.gcn_position_classifier import PositionClassifier
+from src.models.gcn import create_dataloader, forward_pass
 from src.utils.mlflow_helper import log_run_artifacts, log_run_metrics, log_run_params, start_run
 
 LOGGER = logging.getLogger(__name__)
@@ -229,7 +233,7 @@ def evaluate(model, loader, device: torch.device) -> tuple[float, float]:
     return acc, f1
 
 
-def save_checkpoint(model: GraphSAGENet, optimizer, epoch: int, metrics: dict, path: Path):
+def save_checkpoint(model: PositionClassifier, optimizer, epoch: int, metrics: dict, path: Path):
     """Save model checkpoint with optimizer state and metrics.
 
     Args:
@@ -241,8 +245,14 @@ def save_checkpoint(model: GraphSAGENet, optimizer, epoch: int, metrics: dict, p
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
+        "state_dict": model.state_dict(),
+        "meta": {
+            "in_channels": model.in_channels,
+            "hidden_channels": model.hidden_channels,
+            "num_layers": model.num_layers,
+            "num_classes": model.num_classes,
+        },
         "epoch": epoch,
-        "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "metrics": metrics,
     }
@@ -257,7 +267,7 @@ def save_checkpoint(model: GraphSAGENet, optimizer, epoch: int, metrics: dict, p
     )
 
 
-def load_checkpoint(model: GraphSAGENet, optimizer, path: Path) -> dict:
+def load_checkpoint(model: PositionClassifier, optimizer, path: Path) -> dict:
     """Load model checkpoint.
 
     Args:
@@ -269,7 +279,7 @@ def load_checkpoint(model: GraphSAGENet, optimizer, path: Path) -> dict:
         Dictionary containing checkpoint metadata
     """
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    model.load_state_dict(checkpoint["model_state_dict"])
+    model.load_state_dict(checkpoint["state_dict"])
     optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
     LOGGER.info("Checkpoint loaded: %s (epoch %d)", path, checkpoint["epoch"])
     return checkpoint
@@ -277,7 +287,7 @@ def load_checkpoint(model: GraphSAGENet, optimizer, path: Path) -> dict:
 
 def _run_training_impl(
     dataset,
-    model: GraphSAGENet | None = None,
+    model: PositionClassifier | None = None,
     epochs: int = 5,
     batch_size: int = 8,
     lr: float = 1e-3,
@@ -287,7 +297,7 @@ def _run_training_impl(
     checkpoint_dir: str | Path | None = None,
     tracking_enabled: bool = False,
     seed: int = 42,
-) -> tuple[GraphSAGENet, dict]:
+) -> tuple[PositionClassifier, dict]:
     """Execute a validated training run inside an optional active MLflow run.
 
     Args:
@@ -306,6 +316,12 @@ def _run_training_impl(
     Returns:
         Tuple of (trained_model, metrics_dict)
     """
+    first_graph = dataset[0]
+    if first_graph.y is None or first_graph.y.shape[0] != first_graph.num_nodes:
+        raise ValueError(
+            "The position classifier needs one label per node: y must have num_nodes entries"
+        )
+
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
@@ -317,7 +333,7 @@ def _run_training_impl(
         dataset, [train_length, val_length], generator=split_generator
     )
 
-    model = model or GraphSAGENet(
+    model = model or PositionClassifier(
         in_channels=dataset.num_node_features, num_classes=dataset.num_classes
     )
     device_obj = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -433,7 +449,7 @@ def _run_training_impl(
 
 def run_training(
     dataset,
-    model: GraphSAGENet | None = None,
+    model: PositionClassifier | None = None,
     epochs: int = 5,
     batch_size: int = 8,
     lr: float = 1e-3,
@@ -445,8 +461,8 @@ def run_training(
     experiment_name: str | None = None,
     enable_mlflow: bool = True,
     seed: int = 42,
-) -> tuple[GraphSAGENet, dict]:
-    """Run reproducible GraphSAGE training with scoped MLflow tracking."""
+) -> tuple[PositionClassifier, dict]:
+    """Train the position classifier reproducibly, with scoped MLflow tracking."""
     if not isinstance(dataset, InMemoryDataset):
         raise TypeError("Dataset must be a torch_geometric InMemoryDataset")
     if len(dataset) < 2:
@@ -505,7 +521,9 @@ def run_training(
 
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
-    parser = argparse.ArgumentParser(description="Train the GraphSAGE classifier.")
+    parser = argparse.ArgumentParser(
+        description="Train the per-node position classifier that --gnn-weights loads."
+    )
     parser.add_argument(
         "--dataset", required=True, help="Path to a torch_geometric InMemoryDataset (.pt)."
     )

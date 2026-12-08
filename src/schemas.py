@@ -277,7 +277,12 @@ class YouTubeAnalysisRequest(BaseModel):
     output_dir: str | None = Field(default=None, description="Output directory")
 
     # Processing options
-    frame_rate: float = Field(default=1.0, gt=0, le=30, description="Frame extraction rate")
+    frame_rate: float = Field(
+        default=1.0,
+        gt=0,
+        le=30,
+        description="Frames per second of video to analyse, taken from the start of the video",
+    )
     max_duration: int | None = Field(
         default=None, gt=0, le=7200, description="Max processing duration"
     )
@@ -325,6 +330,8 @@ class TaskStatus(BaseModel):
     # Results (when completed)
     results: PipelineOutput | None = Field(default=None, description="Analysis results")
     error_details: str | None = Field(default=None, description="Error details if failed")
+    # Hash id of the API key that created the task; None when no keys are configured.
+    owner: str | None = Field(default=None, exclude=True, description="Creating API key id")
 
 
 # Configuration validation schemas

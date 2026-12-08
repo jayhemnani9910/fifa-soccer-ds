@@ -169,3 +169,32 @@ current environment works despite two orphaned packages failing `pip check`
 and most fragile item. Build it at a separate path, prove it green, then swap.
 
 Phase 1 items 1.1 through 1.9, and all of Phase 2.
+
+## 2026-12-08
+
+### Landed
+
+Two branches. `fix/live-auth-tracking-calibration-deps` (PR #68): the live API checks the API key,
+track IDs are no longer reused, interrupted runs exit 130 and say so, calibrator files load in the
+pitch transformer, off-pitch players are skipped, the API uses the CLI's 0.4 confidence, the
+evaluator matches by class, and dependencies are current (mlflow CVE fixed).
+
+`feat/upgrades-eval-calibration`, on top of it:
+- torch 2.14.1 and torchvision 0.29.1; ruff, mypy, av, librosa and opencv majors.
+- 1.5: `build_track_graph_optimized` removed; its tests run against `build_track_graph`, plus a
+  dense test.
+- The API honours `frame_rate`: consecutive frames from the start, not spread over the video.
+- `fifa-train-gnn` trains the `PositionClassifier` that `--gnn-weights` loads.
+- 1.3 and the scoping half of 1.4: several API keys, tasks and rate limits per key.
+- README demo re-run with the fixed tracker: 62 track IDs, not 43.
+- yolov8n, yolo11n and yolo26n scored on 50 checked frames (DEPENDENCY_UPGRADE_REPORT.md).
+- Part of 2.2: `--calibration-mode track` follows a hand calibration of the first frame through
+  pans and zooms, and skips frames after a cut. On one real shot: 1.65 m mean error after 50
+  frames (static 11.2 m), 4.3 m at the near corner. Snapping to the painted lines was tried and
+  dropped: it made the real shot worse.
+
+### Not started
+
+Durable task store (rest of 1.4), automatic first-frame calibration and line-based drift
+correction (rest of 2.2), cryptography 51 (blocked by
+mlflow's `<51` pin), torch 2.15 (no CUDA 12.6 build).

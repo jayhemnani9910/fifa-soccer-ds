@@ -37,7 +37,7 @@ class ForwardOutput:
     probabilities: torch.Tensor
 
 
-def forward_pass(model: GraphSAGENet, data: Data) -> ForwardOutput:
+def forward_pass(model: nn.Module, data: Data) -> ForwardOutput:
     logits = model(data)
     probabilities = torch.softmax(logits, dim=-1)
     return ForwardOutput(logits=logits, probabilities=probabilities)

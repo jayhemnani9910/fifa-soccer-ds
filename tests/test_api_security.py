@@ -124,14 +124,21 @@ class TestRateLimiting:
         # Verify the exception handler is registered
         assert RateLimitExceeded in app.exception_handlers
 
-    def test_limiter_uses_client_ip(self):
-        """Test that limiter is configured to use client IP."""
-        from slowapi.util import get_remote_address
+    def test_limiter_counts_per_client_ip_without_keys_and_per_key_with_them(self):
+        """Without API keys requests are counted per client IP, with keys per key."""
+        from types import SimpleNamespace
 
         from src.api.main import limiter
 
-        # Limiter should use get_remote_address for key function
-        assert limiter._key_func == get_remote_address
+        def request(client_id):
+            return SimpleNamespace(
+                state=SimpleNamespace(client_id=client_id),
+                client=SimpleNamespace(host="203.0.113.7"),
+                headers={},
+            )
+
+        assert limiter._key_func(request(None)) == "203.0.113.7"
+        assert limiter._key_func(request("abc123")) == "key:abc123"
 
 
 class TestSecurityConfiguration:
