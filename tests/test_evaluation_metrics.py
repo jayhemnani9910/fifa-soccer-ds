@@ -125,3 +125,28 @@ def test_confusion_matrix_rows_are_targets_and_columns_are_predictions() -> None
     assert list(result.labels) == [0, 1, 2]
     assert result.matrix.tolist() == [[1, 0, 0], [0, 1, 1], [0, 0, 1]]
     assert confusion_matrix([], []).matrix.shape == (0, 0)
+
+
+def test_detection_matching_requires_the_same_class_when_both_are_labelled() -> None:
+    evaluator = PipelineEvaluator(iou_threshold=0.5)
+    results = [
+        {
+            "frame_id": 0,
+            "detections": [
+                {"bbox": [0, 0, 10, 10], "class_name": "sports ball"},
+                {"bbox": [20, 20, 30, 30], "class_name": "person"},
+                {"bbox": [40, 40, 50, 50], "class_id": 0},
+            ],
+        }
+    ]
+    ground_truth = [
+        {"frame_id": 0, "bbox": [0, 0, 10, 10], "class_name": "person"},
+        {"frame_id": 0, "bbox": [20, 20, 30, 30], "class_name": "person"},
+        {"frame_id": 0, "bbox": [40, 40, 50, 50], "class_id": 32},
+    ]
+
+    metrics = evaluator.evaluate_detections(results, ground_truth)
+
+    assert metrics.true_positives == 1
+    assert metrics.false_positives == 2
+    assert metrics.false_negatives == 2

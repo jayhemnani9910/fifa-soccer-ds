@@ -175,6 +175,14 @@ class PipelineEvaluator:
             return []
 
     @staticmethod
+    def _same_class(prediction: dict[str, Any], annotation: dict[str, Any]) -> bool:
+        """Boxes of different labelled classes never match; unlabelled boxes match on IoU."""
+        for key in ("class_name", "class_id"):
+            if prediction.get(key) is not None and annotation.get(key) is not None:
+                return bool(prediction[key] == annotation[key])
+        return True
+
+    @staticmethod
     def _group_ground_truth(
         ground_truth: list[dict[str, Any]],
     ) -> dict[int, list[dict[str, Any]]]:
@@ -218,6 +226,8 @@ class PipelineEvaluator:
         for prediction_index, prediction in enumerate(predictions):
             prediction_box = self._bbox(prediction)
             for annotation_index, annotation in enumerate(annotations):
+                if not self._same_class(prediction, annotation):
+                    continue
                 iou = self.calculate_iou(prediction_box, self._bbox(annotation))
                 if iou >= self.iou_threshold:
                     candidates.append((iou, prediction_index, annotation_index))
