@@ -43,7 +43,7 @@ audio = [
   "openai-whisper==20250625",
 ]
 data = [
-  "av==17.0.1",
+  "av==19.0.2",
   "cryptography==50.0.2",
   "kaggle==2.2.5",
 ]
