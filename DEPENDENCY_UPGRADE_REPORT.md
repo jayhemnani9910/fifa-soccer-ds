@@ -320,3 +320,13 @@ setuptools 84.2.1. Checked on Python 3.12 with CPU torch and all extras: `pip ch
 mlflow 3.17.2 -> 3.18.0 for CVE-2026-53995, which `pip-audit` reports against 3.17.2. Checked on
 Python 3.12 with all extras: `uv pip check`, `pip-audit` (no known vulnerabilities), mypy, and pytest
 (264 passed).
+
+## 2026-12-08 patch and minor bumps
+
+aiohttp 3.14.5, anyio 4.16.0, build 1.6.1, coverage 7.18.0, httpx 0.29.0, kaggle 2.2.5, onnx 1.23.2,
+pre-commit 4.7.0, prometheus-client 0.26.0, pytest 9.2.0, PyYAML 6.0.4, types-PyYAML 6.0.12.20261206,
+torch-geometric 2.8.1, ultralytics 8.4.230, uvicorn 0.56.0, yt-dlp 2026.12.6. Checked with all extras:
+`uv pip check`, ruff, format, mypy, bandit, pytest (266 passed), `uv build`, and a real
+`fifa-pipeline` run on 20 frames (213 detections, was 220 on ultralytics 8.4.100).
+Held back: majors (opencv-python 5, mypy 2, librosa 1, av 19, cryptography 51, ruff 0.17) and the
+tied groups (torch/torchvision, numpy/scipy/scikit-learn, fastapi/pydantic), which need their own pass.
