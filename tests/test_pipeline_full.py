@@ -270,6 +270,8 @@ def test_youtube_soccer_analysis_summary_counters_reflect_synthetic_frames(
     assert result_large["pipeline_summary"]["total_frames"] == 3
     assert result_large["pipeline_summary"]["total_detections"] == 3
     assert result_large["processing_info"]["frames_extracted"] == 3
+    assert result_large["pipeline_summary"]["interrupted"] is False
+    assert result_large["pipeline_summary"]["track_quality"]["max_tracks_in_one_frame"] == 1
 
     assert (
         result_large["pipeline_summary"]["graph_nodes"]
@@ -361,3 +363,39 @@ def test_track_quality_counts_fragmented_ids() -> None:
         "tracks_seen_in_one_frame": 3,
     }
     assert _track_quality([])["track_ids_per_max_tracks"] is None
+
+
+def test_youtube_cli_exits_130_when_interrupted(tmp_path: Path, monkeypatch):
+    import sys
+
+    import src.pipeline_full as pipeline_full
+
+    def fake_youtube(**_kwargs):
+        return {
+            "type": "soccer",
+            "classification": {"classification": "soccer", "confidence": 0.9},
+            "pipeline_summary": {
+                "total_detections": 3,
+                "unique_track_ids": [0],
+                "total_frames": 2,
+                "interrupted": True,
+            },
+        }
+
+    monkeypatch.setattr(pipeline_full, "process_youtube_video", fake_youtube)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "fifa-pipeline",
+            "--youtube-url",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "--output-dir",
+            str(tmp_path),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        pipeline_full.main()
+
+    assert exit_info.value.code == 130

@@ -1066,6 +1066,7 @@ def process_youtube_video(
                         else None
                     ),
                     "interrupted": pipeline_summary.interrupted,
+                    "track_quality": pipeline_summary.track_quality,
                     "failures": {
                         "unreadable_frames": pipeline_summary.unreadable_frames,
                         "detection_failures": pipeline_summary.detection_failures,
@@ -1434,6 +1435,9 @@ def main() -> None:
                 print(f"Frames Processed: {result['pipeline_summary']['total_frames']}")
             print(f"Output: {args.output_dir}")
             print("=" * 60)
+            if result.get("pipeline_summary", {}).get("interrupted"):
+                LOGGER.warning("Run was interrupted; the output covers only part of the frames")
+                sys.exit(130)
 
         else:
             # Frame directory processing mode (existing functionality)
