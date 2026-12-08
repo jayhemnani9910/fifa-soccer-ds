@@ -140,7 +140,7 @@ def start_run(
     try:
         if not config.validate():
             raise RuntimeError("MLflow configuration validation failed")
-        experiment_id = ensure_experiment_exists(experiment)
+        experiment_id = ensure_experiment_exists(experiment, config.artifact_location)
         merged_tags = {**config.default_tags, **(tags or {})}
         run = stack.enter_context(
             mlflow.start_run(
