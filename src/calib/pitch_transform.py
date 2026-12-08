@@ -96,6 +96,11 @@ class PitchCoordinateTransformer:
                 "Provide calibration for accurate results."
             )
 
+    @property
+    def homography_matrix(self) -> np.ndarray | None:
+        """A copy of the pixel-to-pitch matrix, or None for an uncalibrated transformer."""
+        return None if self._homography_matrix is None else self._homography_matrix.copy()
+
     @classmethod
     def from_homography_matrix(
         cls,

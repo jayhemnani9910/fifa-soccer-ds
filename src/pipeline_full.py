@@ -53,6 +53,7 @@ from src.utils.overlay import draw_boxes, draw_track_ids
 try:
     from src.analytics.tactical import PlayerState, TacticalAnalyzer, TacticalConfig
     from src.analytics.team_classifier import JerseyColorClassifier, TeamAssignment  # noqa: F401
+    from src.calib.camera_tracking import track_camera
     from src.calib.pitch_transform import PitchCoordinateTransformer
 
     TACTICAL_AVAILABLE = True
@@ -77,6 +78,7 @@ except ImportError:
 
 LOGGER = logging.getLogger(__name__)
 FRAME_FILE_PATTERN = re.compile(r"frame_(\d+)\.jpg", re.IGNORECASE)
+CALIBRATION_MODES = ("static", "track")
 
 shutdown_requested = False
 
@@ -153,6 +155,9 @@ class PipelineConfig:
     team_samples_per_track: int = 5
     max_team_sample_frames: int = 100
     calibration_path: str = ""  # Path to homography calibration file
+    # "static": the calibration holds for every frame (fixed camera).
+    # "track": it holds for the first frame and follows the camera from there.
+    calibration_mode: str = "static"
 
     def __post_init__(self) -> None:
         # Tactical analytics needs both teams on the pitch; without team
@@ -205,6 +210,8 @@ class PipelineConfig:
             value <= 0 or value > 256 for value in self.tactical_grid_shape
         ):
             raise ValueError("tactical_grid_shape must contain two values between 1 and 256")
+        if self.calibration_mode not in CALIBRATION_MODES:
+            raise ValueError(f"calibration_mode must be one of {', '.join(CALIBRATION_MODES)}")
         if self.enable_tactical_analytics:
             if not self.calibration_path:
                 raise ValueError("tactical analytics requires a calibrated homography file")
@@ -237,6 +244,60 @@ class PipelineSummary:
     avg_home_control_pct: float = 0.0
     avg_away_control_pct: float = 0.0
     team_assignments: dict = field(default_factory=dict)
+
+
+def _per_frame_transformers(
+    transformer: PitchCoordinateTransformer,
+    frame_files: list[Path],
+    track_history: list[Tracklets],
+    mode: str,
+) -> tuple[dict[int, PitchCoordinateTransformer], dict[str, Any] | None]:
+    """Pitch transformer for each frame id; frames that could not be calibrated are absent."""
+    if mode == "static":
+        return {tracklets.frame_id: transformer for tracklets in track_history}, None
+
+    first = transformer.homography_matrix
+    if first is None:
+        raise ValueError("Calibration file did not give a homography")
+    boxes = {
+        tracklets.frame_id: [track.bbox for track in tracklets.items] for tracklets in track_history
+    }
+    calibrations = track_camera(frame_files, first, boxes)
+    transformers: dict[int, PitchCoordinateTransformer] = {}
+    for calibration in calibrations:
+        if calibration.image_to_pitch is not None:
+            transformers[calibration.frame_index] = (
+                PitchCoordinateTransformer.from_homography_matrix(
+                    calibration.image_to_pitch,
+                    transformer.image_shape,
+                    transformer.pitch_length,
+                    transformer.pitch_width,
+                )
+            )
+    lost = [c for c in calibrations if c.status == "lost"]
+    report = {
+        "mode": mode,
+        "calibrated_frames": len(calibrations) - len(lost),
+        "lost_frames": len(lost),
+        "lost_reason": lost[0].reason if lost else "",
+        "frames": [
+            {
+                "frame_index": c.frame_index,
+                "status": c.status,
+                "motion_inliers": c.motion_inliers,
+                "image_to_pitch": None
+                if c.image_to_pitch is None
+                else np.round(c.image_to_pitch, 9).tolist(),
+            }
+            for c in calibrations
+        ],
+    }
+    LOGGER.info(
+        "Camera tracking: %d frames calibrated, %d lost",
+        report["calibrated_frames"],
+        report["lost_frames"],
+    )
+    return transformers, report
 
 
 def _track_quality(track_history: list[Tracklets]) -> dict[str, Any]:
@@ -570,6 +631,14 @@ def process_frames_directory(
             transformer = PitchCoordinateTransformer.from_saved_calibration(
                 Path(cfg.calibration_path)
             )
+            transformers, calibration_track = _per_frame_transformers(
+                transformer, frame_files, track_history, cfg.calibration_mode
+            )
+            if calibration_track is not None:
+                with (output_dir / "tactical" / "calibration_track.json").open(
+                    "w", encoding="utf-8"
+                ) as f:
+                    json.dump(calibration_track, f, indent=2)
 
             # Initialize tactical analyzer
             tactical_config = TacticalConfig(
@@ -643,8 +712,15 @@ def process_frames_directory(
 
             # Compute tactical analytics for each frame
             off_pitch_positions = 0
+            uncalibrated_frames = 0
             for tracklets in track_history:
                 frame_id = tracklets.frame_id
+                frame_transformer = transformers.get(frame_id)
+                if frame_transformer is None:
+                    # The camera could not be followed here: no position is better than a
+                    # wrong one.
+                    uncalibrated_frames += 1
+                    continue
 
                 # Convert tracklets to player states
                 players = []
@@ -655,7 +731,7 @@ def process_frames_directory(
 
                     # A foot point far off the pitch means the homography does not fit this
                     # part of the frame. Clipping it to the touchline would invent a position.
-                    coords = transformer.bbox_to_pitch_coordinates(track.bbox)
+                    coords = frame_transformer.bbox_to_pitch_coordinates(track.bbox)
                     if not coords.on_pitch:
                         off_pitch_positions += 1
                         continue
@@ -705,6 +781,7 @@ def process_frames_directory(
                     "enabled": True,
                     "grid_shape": list(cfg.tactical_grid_shape),
                     "calibration_used": bool(cfg.calibration_path),
+                    "calibration_mode": cfg.calibration_mode,
                     "team_classification": {
                         "enabled": cfg.enable_team_classification,
                         "assignments": team_assignments_dict,
@@ -714,6 +791,7 @@ def process_frames_directory(
                         "avg_away_control_pct": round(avg_away_control, 2),
                         "num_frames_analyzed": len(tactical_results),
                         "off_pitch_positions_skipped": off_pitch_positions,
+                        "uncalibrated_frames_skipped": uncalibrated_frames,
                     },
                     "frames": [
                         {
@@ -1393,6 +1471,16 @@ def main() -> None:
             help="Required homography calibration JSON when tactical analytics is enabled",
         )
         parser.add_argument(
+            "--calibration-mode",
+            choices=CALIBRATION_MODES,
+            default="static",
+            help=(
+                "static: the calibration fits every frame (fixed camera). track: it fits the "
+                "first frame and follows a panning or zooming camera; frames after a cut are "
+                "skipped"
+            ),
+        )
+        parser.add_argument(
             "--log-level",
             type=str,
             default="INFO",
@@ -1425,6 +1513,7 @@ def main() -> None:
             nms_iou=args.nms_iou,
             enable_tactical_analytics=args.enable_tactical_analytics,
             calibration_path=args.calibration_path,
+            calibration_mode=args.calibration_mode,
         )
 
         # Process based on input mode

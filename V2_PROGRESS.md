@@ -188,8 +188,13 @@ evaluator matches by class, and dependencies are current (mlflow CVE fixed).
 - 1.3 and the scoping half of 1.4: several API keys, tasks and rate limits per key.
 - README demo re-run with the fixed tracker: 62 track IDs, not 43.
 - yolov8n, yolo11n and yolo26n scored on 50 checked frames (DEPENDENCY_UPGRADE_REPORT.md).
+- Part of 2.2: `--calibration-mode track` follows a hand calibration of the first frame through
+  pans and zooms, and skips frames after a cut. On one real shot: 1.65 m mean error after 50
+  frames (static 11.2 m), 4.3 m at the near corner. Snapping to the painted lines was tried and
+  dropped: it made the real shot worse.
 
 ### Not started
 
-Durable task store (rest of 1.4), per-frame calibration (2.2), cryptography 51 (blocked by
+Durable task store (rest of 1.4), automatic first-frame calibration and line-based drift
+correction (rest of 2.2), cryptography 51 (blocked by
 mlflow's `<51` pin), torch 2.15 (no CUDA 12.6 build).

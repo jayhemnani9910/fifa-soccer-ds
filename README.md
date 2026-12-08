@@ -139,6 +139,22 @@ fifa-pipeline \
   --calibration-path /path/to/calibration.json
 ```
 
+The calibration fits every frame by default (`--calibration-mode static`), which is right only for
+a fixed camera. For a broadcast camera that pans and zooms, calibrate the first frame and pass
+`--calibration-mode track`. Each frame is then matched to the first on pitch texture, with the
+detected players masked out. A camera cut, or a frame that cannot be matched, ends tracking: that
+frame and every later one are skipped in the tactical output and counted in
+`uncalibrated_frames_skipped`. `tactical/calibration_track.json` lists each frame's status and
+matrix.
+
+How well it follows the camera, measured on one 50-frame ESPN highlights shot of a zooming pan
+with the first frame calibrated by hand: at the last frame, five hand-marked pitch points are off
+by 1.65 m on average (static: 11.2 m). The error is uneven. Points on the far side are within
+about 1 m, but the penalty box corner nearest the camera is 4.3 m off, because the near grass has
+few features to track. The cut that follows the shot was caught. It runs at about 23 ms a frame on
+CPU. The painted lines are not used to correct drift: two ways of snapping to them were tried and
+both made this shot worse.
+
 PyTorch and PyG files can hold executable pickle payloads. The GNN training CLI therefore requires
 `--trust-pickled-dataset`, so use it only on data you made or checked. Ultralytics restricted
 checkpoint loading is on by default.
