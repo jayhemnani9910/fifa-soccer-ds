@@ -314,3 +314,9 @@ run were not attempted because they require a large image/toolchain fetch; no su
 reported advisories: aiohttp 3.14.4, Pillow 13.0.0, cryptography 50.0.2, mlflow 3.17.2, pip 26.2,
 setuptools 84.2.1. Checked on Python 3.12 with CPU torch and all extras: `pip check`, `pip-audit
 --local`, ruff, mypy, pre-commit, pytest (264 passed), and `python -m build` all pass.
+
+## 2026-12-08 security pin update
+
+mlflow 3.17.2 -> 3.18.0 for CVE-2026-53995, which `pip-audit` reports against 3.17.2. Checked on
+Python 3.12 with all extras: `uv pip check`, `pip-audit` (no known vulnerabilities), mypy, and pytest
+(264 passed).
