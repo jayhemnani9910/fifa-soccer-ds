@@ -1,7 +1,6 @@
 # Runtime settings consumed by src.pipeline_orchestrator.PipelineOrchestrator.
 pipeline:
   name: YouTube Soccer Analyzer
-  version: 0.1.0
 
 youtube:
   video:

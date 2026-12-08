@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 import yaml
 
+from src import __version__
 from src.pipeline_full import PipelineConfig
 from src.pipeline_full import process_youtube_video as run_youtube_pipeline
 from src.schemas import (
@@ -33,7 +34,7 @@ LOGGER = logging.getLogger(__name__)
 PipelineProcessor = Callable[..., dict[str, Any]]
 
 _DEFAULT_CONFIG: dict[str, Any] = {
-    "pipeline": {"name": "YouTube Soccer Analyzer", "version": "0.1.0"},
+    "pipeline": {"name": "YouTube Soccer Analyzer", "version": __version__},
     "youtube": {"video": {"max_duration_seconds": 1800}},
     "output": {"base_dir": "outputs"},
     "processing": {"max_frames": 300},
@@ -288,7 +289,7 @@ class PipelineOrchestrator:
                 output_files[name] = str(path)
 
         return PipelineOutput(
-            pipeline_version=str(self.config.get("pipeline", {}).get("version", "0.1.0")),
+            pipeline_version=str(self.config.get("pipeline", {}).get("version", __version__)),
             processing_timestamp=datetime.now(UTC),
             processing_duration_seconds=elapsed,
             input_source="youtube",

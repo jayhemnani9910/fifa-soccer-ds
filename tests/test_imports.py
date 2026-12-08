@@ -21,3 +21,11 @@ def test_cli_packages_do_not_preload_executable_modules() -> None:
         ),
     ]
     subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def test_version_comes_from_installed_metadata() -> None:
+    from importlib.metadata import version
+
+    import src
+
+    assert src.__version__ == version("fifa-soccer-ds-analytics")

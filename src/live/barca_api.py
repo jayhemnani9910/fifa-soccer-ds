@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from src import __version__
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
 from src.live.rtsp_capture import RTSPCapture
 from src.pipeline_orchestrator import WeightsNotConfiguredError, describe_weights_problem
@@ -80,7 +81,7 @@ class BarcaAPIServer:
             finally:
                 await asyncio.to_thread(self._shutdown_stream)
 
-        self.app = FastAPI(title="Barca Live Inference", version="0.1.0", lifespan=lifespan)
+        self.app = FastAPI(title="Barca Live Inference", version=__version__, lifespan=lifespan)
 
         self._register_routes()
 
