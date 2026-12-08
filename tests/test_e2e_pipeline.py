@@ -136,6 +136,15 @@ class TestEndToEndPipeline:
         with pytest.raises(WeightsNotConfiguredError, match="YOLO_WEIGHTS"):
             asyncio.run(orchestrator.process_youtube_video(test_request))
 
+    def test_pipeline_config_carries_the_requested_frame_rate(self, test_request):
+        """The API's frame_rate must reach frame extraction, not just the frame budget."""
+        orchestrator = PipelineOrchestrator()
+
+        config = orchestrator._pipeline_config(test_request.model_copy(update={"frame_rate": 5.0}))
+
+        assert config.frame_rate == 5.0
+        assert config.max_frames == 300
+
     def test_youtube_analysis_request_validation(self):
         """Test YouTube analysis request schema validation."""
         # Valid request

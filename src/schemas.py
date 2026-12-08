@@ -277,7 +277,12 @@ class YouTubeAnalysisRequest(BaseModel):
     output_dir: str | None = Field(default=None, description="Output directory")
 
     # Processing options
-    frame_rate: float = Field(default=1.0, gt=0, le=30, description="Frame extraction rate")
+    frame_rate: float = Field(
+        default=1.0,
+        gt=0,
+        le=30,
+        description="Frames per second of video to analyse, taken from the start of the video",
+    )
     max_duration: int | None = Field(
         default=None, gt=0, le=7200, description="Max processing duration"
     )

@@ -140,6 +140,9 @@ class PipelineConfig:
 
     # Processing config
     max_frames: int = 30
+    # Frames per second of video to keep, from the start of the clip. None spreads
+    # max_frames evenly across the whole video instead.
+    frame_rate: float | None = None
     max_frame_bytes: int = 25 * 1024 * 1024
     max_frame_pixels: int = 50_000_000
 
@@ -176,6 +179,11 @@ class PipelineConfig:
         for name, value in positive_floats.items():
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be a positive finite value")
+
+        if self.frame_rate is not None and (
+            not math.isfinite(self.frame_rate) or self.frame_rate <= 0
+        ):
+            raise ValueError("frame_rate must be a positive finite value")
 
         non_negative_integers = {"max_age": self.max_age, "max_frames": self.max_frames}
         for name, value in non_negative_integers.items():
@@ -1030,7 +1038,9 @@ def process_youtube_video(
                     stale.unlink()
 
             # Use existing frame extraction logic
-            _extract_frames_from_video(video_path, frames_dir, max_frames=cfg.max_frames)
+            _extract_frames_from_video(
+                video_path, frames_dir, max_frames=cfg.max_frames, frame_rate=cfg.frame_rate
+            )
 
             # Run existing pipeline on extracted frames
             LOGGER.info("Step 4: Running soccer analysis pipeline...")
@@ -1131,13 +1141,17 @@ def _is_valid_youtube_url(url: str) -> bool:
     return validate_youtube_url(url)
 
 
-def _extract_frames_from_video(video_path: Path, output_dir: Path, max_frames: int = 30) -> None:
+def _extract_frames_from_video(
+    video_path: Path, output_dir: Path, max_frames: int = 30, frame_rate: float | None = None
+) -> None:
     """Extract frames from video file.
 
     Args:
         video_path: Path to video file
         output_dir: Directory to save frames
         max_frames: Maximum number of frames to extract
+        frame_rate: Keep this many frames per second of video, starting at the first
+            frame. None spreads max_frames evenly across the whole video.
     """
     cap = None
     try:
@@ -1150,22 +1164,28 @@ def _extract_frames_from_video(video_path: Path, output_dir: Path, max_frames: i
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        # Calculate frame interval for desired number of frames
-        if max_frames > 0 and total_frames > max_frames:
-            frame_interval = total_frames // max_frames
+        if frame_rate is not None:
+            video_fps = float(cap.get(cv2.CAP_PROP_FPS))
+            if not math.isfinite(video_fps) or video_fps <= 0:
+                raise RuntimeError("Video reports no frame rate, so frame_rate cannot be honoured")
+            # Consecutive frames at the requested rate keep tracking meaningful.
+            frame_step = max(1.0, video_fps / frame_rate)
+        elif max_frames > 0 and total_frames > max_frames:
+            frame_step = float(total_frames // max_frames)
         else:
-            frame_interval = 1
+            frame_step = 1.0
 
         frame_count = 0
         saved_count = 0
+        next_frame_to_keep = 0.0
 
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
 
-            # Save frame at specified intervals
-            if frame_count % frame_interval == 0:
+            if frame_count >= next_frame_to_keep:
+                next_frame_to_keep += frame_step
                 frame_filename = output_dir / f"frame_{saved_count:06d}.jpg"
                 if not cv2.imwrite(frame_filename.as_posix(), frame):
                     raise RuntimeError(f"Could not write extracted frame: {frame_filename}")

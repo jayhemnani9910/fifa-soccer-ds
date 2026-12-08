@@ -195,9 +195,9 @@ def _stub_youtube_dependencies(monkeypatch, num_frames: int) -> None:
     )
 
     def fake_extract_frames_from_video(
-        video_path: Path, output_dir: Path, max_frames: int = 30
+        video_path: Path, output_dir: Path, max_frames: int = 30, frame_rate: float | None = None
     ) -> None:
-        del video_path, max_frames
+        del video_path, max_frames, frame_rate
         output_dir.mkdir(parents=True, exist_ok=True)
         for index in range(num_frames):
             frame = np.zeros((100, 100, 3), dtype=np.uint8)
@@ -399,3 +399,62 @@ def test_youtube_cli_exits_130_when_interrupted(tmp_path: Path, monkeypatch):
         pipeline_full.main()
 
     assert exit_info.value.code == 130
+
+
+def _write_numbered_video(path: Path, num_frames: int, fps: float = 25.0) -> None:
+    """Write a video whose frame i is a flat grey of brightness 2 * i."""
+    import cv2
+    import numpy as np
+
+    writer = cv2.VideoWriter(path.as_posix(), cv2.VideoWriter_fourcc(*"FFV1"), fps, (64, 48))
+    for index in range(num_frames):
+        writer.write(np.full((48, 64, 3), 2 * index, dtype=np.uint8))
+    writer.release()
+
+
+def _kept_source_frames(frames_dir: Path) -> list[int]:
+    import cv2
+
+    return [
+        round(float(cv2.imread(path.as_posix()).mean()) / 2)
+        for path in sorted(frames_dir.glob("frame_*.jpg"))
+    ]
+
+
+def test_extract_frames_honours_frame_rate_from_the_start(tmp_path: Path) -> None:
+    import src.pipeline_full as pipeline_full
+
+    video = tmp_path / "clip.avi"
+    _write_numbered_video(video, 100)
+
+    pipeline_full._extract_frames_from_video(video, tmp_path / "out", max_frames=4, frame_rate=5.0)
+
+    assert _kept_source_frames(tmp_path / "out") == [0, 5, 10, 15]
+
+
+def test_extract_frames_without_frame_rate_spreads_over_the_video(tmp_path: Path) -> None:
+    import src.pipeline_full as pipeline_full
+
+    video = tmp_path / "clip.avi"
+    _write_numbered_video(video, 100)
+
+    pipeline_full._extract_frames_from_video(video, tmp_path / "out", max_frames=4)
+
+    assert _kept_source_frames(tmp_path / "out") == [0, 25, 50, 75]
+
+
+def test_frame_rate_above_video_fps_keeps_every_frame(tmp_path: Path) -> None:
+    import src.pipeline_full as pipeline_full
+
+    video = tmp_path / "clip.avi"
+    _write_numbered_video(video, 10, fps=10.0)
+
+    pipeline_full._extract_frames_from_video(video, tmp_path / "out", max_frames=0, frame_rate=30.0)
+
+    assert _kept_source_frames(tmp_path / "out") == list(range(10))
+
+
+@pytest.mark.parametrize("frame_rate", [0.0, -1.0, float("nan")])
+def test_pipeline_config_rejects_bad_frame_rate(frame_rate: float) -> None:
+    with pytest.raises(ValueError, match="frame_rate"):
+        PipelineConfig(frame_rate=frame_rate)

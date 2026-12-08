@@ -178,6 +178,8 @@ won't work for durable multi-worker jobs.
 
 - The batch workflow only accepts explicit HTTPS YouTube video hosts and IDs.
 - Download size and duration are capped by config.
+- A task analyses `frame_rate` frames per second (default 1) from the start of the video, up to
+  `processing.max_frames` (300), so tracks follow consecutive frames.
 - Public live APIs reject private and link-local RTSP targets unless you allow them.
 - Output names stay under `ANALYSIS_OUTPUT_ROOT`.
 - Media and model provenance, retention, privacy and licensing are up to you.
