@@ -1,6 +1,6 @@
 # fifa-soccer-ds — ground-truth exploration report
 
-Repository: `/home/po/projects/work/fifa-soccer-ds`, detached HEAD mid-rebase (`.git/rebase-merge`
+Repository: `/home/po/projects/work/sports/fifa-soccer-ds`, detached HEAD mid-rebase (`.git/rebase-merge`
 present), large uncommitted working tree. All findings below are read from that uncommitted
 worktree, which is treated as the current state of the project. Verification commands (`pytest`,
 `coverage`, `git ls-files`, etc.) were run read-only; no git state was changed.

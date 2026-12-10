@@ -1,13 +1,13 @@
 # fifa-soccer-ds End-to-End Run Report
 
-Repo: `/home/po/projects/work/fifa-soccer-ds`
+Repo: `/home/po/projects/work/sports/fifa-soccer-ds`
 State: detached HEAD (mid-rebase), large uncommitted working tree. No git state was changed during this run (only read-only git commands were used). No tracked files were modified. No packages were installed or uninstalled.
 
 ---
 
 ## 1. Environment assessment
 
-Used the existing venv at `/home/po/projects/work/fifa-soccer-ds/.venv` throughout.
+Used the existing venv at `/home/po/projects/work/sports/fifa-soccer-ds/.venv` throughout.
 
 **`python --version`**
 ```

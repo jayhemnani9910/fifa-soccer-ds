@@ -1,6 +1,6 @@
 # Adversarial verification report — fifa-soccer-ds exploration claims
 
-Repo: `/home/po/projects/work/fifa-soccer-ds`, detached HEAD (mid-rebase), large uncommitted
+Repo: `/home/po/projects/work/sports/fifa-soccer-ds`, detached HEAD (mid-rebase), large uncommitted
 worktree. No git state was changed. No repo file was edited. `.venv` was used for all
 pytest/coverage runs; no packages were installed. `.env` contents were never printed.
 
