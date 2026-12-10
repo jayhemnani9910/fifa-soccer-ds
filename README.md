@@ -57,6 +57,78 @@ ID. An earlier version of this demo said 43 IDs. The tracker then reused freed I
 different players under one number and hid the breaks. Stock YOLOv8 also boxes every person,
 including referees and people on the sideline.
 
+## Ball possession
+
+Add `--possession` to track the ball and say which team has it, frame by frame. This follows a
+recipe that is common in short demos:
+
+1. `--wide-shots-only` keeps a frame only when at least half of it is grass and the median
+   player box is under 12% of the frame height. Close-ups, replays and crowd shots are skipped
+   and counted in `skipped_not_wide`.
+2. The ball comes from `--ball-weights`, a dedicated one-class model (see below), or else from
+   the main model's `sports ball` class.
+3. A single-object ball tracker keeps the candidate nearest the last ball, within the distance
+   it could have moved. Frames with no fitting candidate have no ball. Nothing is interpolated.
+4. Teams come from two clusters of shirt colour (torso, grass left out, in Lab). Team 0 is the
+   larger cluster, not the home side. Tracks far from both, mostly referees and keepers, get no
+   team: they can block the ball but never own it.
+5. The player nearest the ball, within 45 px at 720p (`--possession-radius`, scaled with frame
+   height), is on the ball. A team gains possession after `--possession-hold-frames` on-ball
+   frames (default 10) with no touch by the other side or a referee in between. Frames with
+   nobody near the ball neither count nor break the run, and the last team keeps it. A frame
+   without a ball, or before anyone has held it, is unknown and not split.
+
+```bash
+fifa-pipeline --frames-dir frames --output-dir outputs/possession --weights yolov8n.pt \
+  --max-frames 0 --wide-shots-only --possession --ball-weights /path/to/ball.pt
+```
+
+`possession.json` has the per-frame ball box, team and player, the team of each track, and the
+totals. Shares are of the frames where possession is known; `frames_unknown` says how many were
+not. Overlays get team-coloured boxes, the ball's path and a possession board. Frames are
+assumed consecutive: hold frames and ball speed limits mean nothing on frames seconds apart.
+
+Why 10 frames and not 40 in a row: on 30 fps broadcast footage the ball is within reach of the
+player who has it in only about a third of the frames, so 40 in a row never happened in 10 s of
+one team keeping the ball.
+
+Measured on two 10 s Clásico clips (wide shots, `yolov8n.pt` for players), with teams checked by
+eye: of 81 outfield tracks none got the wrong team and 2 got none; of 9 referee and keeper tracks
+7 got none and 2 joined a team. With the ball model below, possession was known in 77 of 290
+frames of a held-out clip and 240 of 300 frames of a training-video clip, and in both it went to
+the team that had the ball on screen. With stock `yolov8n.pt` the ball was found in 50 and 40
+frames, and the held-out clip got no possession at all. That is two clips, not a benchmark.
+
+Known limits: a referee or keeper can still join a team cluster, and tracker IDs can survive a
+camera cut.
+
+### Training a ball model
+
+`fifa-train-ball` builds a one-class ball model without hand labels. A large COCO model labels
+the ball on wide frames at 1920 px, and only boxes it scores at least 0.2 that sit on grass are
+kept. Spot-checked by eye, about 9 in 10 of those are the ball. Its false balls are mostly
+yellow things in the crowd, on boards and on feet, which the on-grass rule removes.
+
+```bash
+fifa-train-ball label --frames-dir frames --teacher yolo26x.pt --output labels.json
+fifa-train-ball dataset --labels labels.json --output-dir ball_dataset
+fifa-train-ball train --data ball_dataset/data.yaml --base yolo26s.pt
+fifa-train-ball evaluate --labels heldout_labels.json --weights best.pt yolov8n.pt
+```
+
+Results from one run, on La Liga broadcast footage, measured against teacher boxes, not human
+labels. Dataset: 1,707 training and 427 validation frames from one match video, split in frame
+order. `yolo26s.pt` trained 40 epochs at 1280 px (about 1.5 h on an RTX 3070 Laptop) reached
+mAP50 0.847 and mAP50-95 0.653 on validation. On 320 frames of a different match (held out,
+ball counted when its centre is within 10 px):
+
+| Model | Precision | Recall |
+| --- | --- | --- |
+| stock `yolov8n.pt`, `sports ball` | 0.75 | 0.31 |
+| trained ball model | 0.72 | 0.62 |
+
+The weights are not in this repo.
+
 ## How it works
 
 ```text
@@ -76,6 +148,7 @@ FastAPI live service  ─> RTSP capture + detector/tracker ─> current detectio
 | `fifa-pipeline` | Frame directory or YouTube pipeline (`python -m src.pipeline_full`) |
 | `fifa-detect` | Detection on one image or local video (`python -m src.detect.infer`) |
 | `fifa-live` | Camera, file or explicitly allowed RTSP input (`python -m src.live.run_live`) |
+| `fifa-train-ball` | Labels balls with a large teacher model, builds a one-class dataset, trains and scores a ball detector (`python -m src.detect.train_ball`) |
 | `fifa-train-gnn` | Trains the position classifier that `--gnn-weights` loads, from a trusted PyG dataset with one label per node (`python -m src.models.train_gcn`) |
 | `src.api.main:app` | Batch YouTube analysis API |
 | `src.main:app` | Live stream control API |
@@ -86,8 +159,8 @@ No model weights, datasets, homography calibration or trained GNN checkpoint are
 is not a trained soccer model or a production service. Accuracy, throughput and GPU behavior on real
 footage have not been measured, so check them with your own checkpoint and hardware.
 
-Tracker IDs are not player identities. It does not infer events, passes, touches, PPDA, possession
-or named-player stats.
+Tracker IDs are not player identities. It does not infer events, passes, touches, PPDA or
+named-player stats. Possession is attributed by distance to the ball, not from touches.
 
 | Area | State | Limit |
 | --- | --- | --- |
@@ -96,6 +169,7 @@ or named-player stats.
 | Batch YouTube API | Implemented, with bounded tasks, strict URL checks, download limits and cleanup | Needs network, yt-dlp, FFmpeg and a checkpoint |
 | Live file, camera and RTSP | Implemented | No WebRTC or HLS re-streaming. Real RTSP and GPU runs not tested in the audit |
 | Tactical pitch control | Implemented behind a flag | Needs a validated homography file and a successful two-team classification |
+| Ball tracking and possession | Implemented behind `--possession`, in the CLI, batch API and live services | Shares rest on jersey-colour teams and teacher-labelled ball training; no hand-labelled ground truth |
 | GraphSAGE/GCN training and inference | Implemented, unit tested | No trained checkpoint or labeled graph dataset shipped |
 | ONNX export | Implemented, with structural checks and an ONNX Runtime load check | Needs a compatible checkpoint. TensorRT needs NVIDIA tooling |
 | MLflow and DVC | MLflow is optional. The DVC stage is kept | DVC is not installed by default, see below. No remote configured |
@@ -175,6 +249,15 @@ This starts on `127.0.0.1:8000`, with OpenAPI docs at `/docs`. `/ready` returns 
 The batch API covers health and readiness, analysis tasks (submit, status, cancel), pipeline info,
 system and task metrics as JSON, and tactical results. The live API in `src.main:app` covers stream
 start and stop, current detections, checkpoint metadata and health.
+
+For possession, send `"possession": true` (and optionally `"wide_shots_only": true`) to the
+batch `/analyze`. It needs `frame_rate` of at least 5; hold frames are a third of a second. The result
+has a `possession` block. On the live API, start a stream with `"possession": true` and read
+`GET /possession`: the totals so far, who has the ball now, and `teams_ready`, which stays false
+until jersey colours from the first 50 frames are clustered. Set `"possession_hold_frames"` from
+the stream's frame rate (default 10, for about 30 fps). Both services take a dedicated ball model from
+`BALL_WEIGHTS`; when it is set it must be a readable file. `fifa-live --possession` does the same
+on a camera or file, with the board drawn on the preview.
 
 Config comes from process environment variables only. There is no dotenv loader, so editing `.env`
 does nothing for `make run`. Export the values in your shell, or use the `dev` Compose profile

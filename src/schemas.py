@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, Field, HttpUrl, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator, model_validator
 
 from src.utils.output_paths import validate_output_name
 
@@ -30,6 +30,10 @@ _YOUTUBE_HOSTS = frozenset(
 _YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 # YOLO confidence used by the CLI and the batch API unless a request sets its own.
 DEFAULT_DETECTION_CONFIDENCE = 0.4
+# Lowest API frame rate at which possession is attributed, and how long a team must be on the
+# ball before it gains possession (10 frames at 30 fps, as in the CLI default).
+MIN_POSSESSION_FRAME_RATE = 5.0
+POSSESSION_HOLD_SECONDS = 1 / 3
 
 
 def extract_youtube_video_id(url: str) -> str:
@@ -257,6 +261,9 @@ class PipelineOutput(BaseModel):
     tactical_analytics: dict[str, Any] | None = Field(
         default=None, description="Measured tactical aggregates when team classification succeeds"
     )
+    possession: dict[str, Any] | None = Field(
+        default=None, description="Measured ball possession when it was requested"
+    )
     audio_analysis: AudioTranscription | None = Field(
         default=None, description="Audio transcription"
     )
@@ -301,6 +308,21 @@ class YouTubeAnalysisRequest(BaseModel):
         default=False, description="Force analysis even with low confidence"
     )
     sample_duration: float = Field(default=60.0, gt=0, le=300, description="Audio sample duration")
+    wide_shots_only: bool = Field(
+        default=False, description="Skip close-ups, replays and crowd shots before tracking"
+    )
+    possession: bool = Field(
+        default=False, description="Track the ball and attribute possession to two teams"
+    )
+
+    @model_validator(mode="after")
+    def validate_possession_rate(self) -> YouTubeAnalysisRequest:
+        # The ball moves metres between frames a second apart: possession needs a real rate.
+        if self.possession and self.frame_rate < MIN_POSSESSION_FRAME_RATE:
+            raise ValueError(
+                f"possession needs frame_rate of at least {MIN_POSSESSION_FRAME_RATE:g}"
+            )
+        return self
 
     @field_validator("url")
     @classmethod

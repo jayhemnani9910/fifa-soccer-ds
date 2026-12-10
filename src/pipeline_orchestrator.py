@@ -19,6 +19,7 @@ from src import __version__
 from src.pipeline_full import PipelineConfig
 from src.pipeline_full import process_youtube_video as run_youtube_pipeline
 from src.schemas import (
+    POSSESSION_HOLD_SECONDS,
     PipelineOutput,
     PlayerAnalysis,
     SoccerClassification,
@@ -50,24 +51,25 @@ class WeightsNotConfiguredError(PipelineError):
     """Raised when no usable YOLO weights checkpoint is configured."""
 
 
-def describe_weights_problem(weights_path: str | None) -> str | None:
+def describe_weights_problem(weights_path: str | None, name: str = "YOLO_WEIGHTS") -> str | None:
     """Return None if `weights_path` is a usable checkpoint file, else why not.
 
     Only checks configuration and filesystem state; never loads the checkpoint,
-    so this is cheap enough to call on every readiness probe.
+    so this is cheap enough to call on every readiness probe. `name` is the
+    setting the path came from, for the message.
     """
     if not weights_path:
-        return "YOLO_WEIGHTS is not set. Configure it to point at a trusted YOLO checkpoint file."
+        return f"{name} is not set. Configure it to point at a trusted YOLO checkpoint file."
     path = Path(weights_path)
     try:
         if not path.is_file():
-            return "The configured YOLO_WEIGHTS file was not found."
+            return f"The configured {name} file was not found."
         if not os.access(path, os.R_OK):
-            return "The configured YOLO_WEIGHTS file is not readable."
+            return f"The configured {name} file is not readable."
         if path.stat().st_size == 0:
-            return "The configured YOLO_WEIGHTS file is empty."
+            return f"The configured {name} file is empty."
     except OSError:
-        return "The configured YOLO_WEIGHTS file could not be checked."
+        return f"The configured {name} file could not be checked."
     return None
 
 
@@ -152,6 +154,12 @@ class PipelineOrchestrator:
         problem = describe_weights_problem(weights)
         if problem is not None:
             raise WeightsNotConfiguredError(problem)
+        # A dedicated ball model is optional; when BALL_WEIGHTS is set it must be usable.
+        ball_weights = (os.getenv("BALL_WEIGHTS") or "") if request.possession else ""
+        if ball_weights:
+            problem = describe_weights_problem(ball_weights, "BALL_WEIGHTS")
+            if problem is not None:
+                raise WeightsNotConfiguredError(problem)
         return PipelineConfig(
             weights=weights,
             confidence=request.confidence_threshold,
@@ -163,6 +171,10 @@ class PipelineOrchestrator:
                 self.config.get("analytics", {}).get("enable_tactical", False)
             ),
             calibration_path=str(self.config.get("analytics", {}).get("calibration_path", "")),
+            wide_shots_only=request.wide_shots_only,
+            possession=request.possession,
+            ball_weights=ball_weights,
+            possession_hold_frames=max(1, round(POSSESSION_HOLD_SECONDS * request.frame_rate)),
         )
 
     @health_check
@@ -283,6 +295,7 @@ class PipelineOrchestrator:
             "analysis": output_dir / "youtube_analysis.json",
             "pipeline_summary": output_dir / "soccer_analysis" / "pipeline_summary.json",
             "graph": output_dir / "soccer_analysis" / "graphs" / "final_graph.json",
+            "possession": output_dir / "soccer_analysis" / "possession.json",
             "report": output_dir / "analysis_report.md",
         }
         for name, path in candidates.items():
@@ -316,6 +329,11 @@ class PipelineOrchestrator:
             tactical_analytics=(
                 dict(raw_result["tactical_analytics"])
                 if isinstance(raw_result.get("tactical_analytics"), Mapping)
+                else None
+            ),
+            possession=(
+                dict(raw_result["possession"])
+                if isinstance(raw_result.get("possession"), Mapping)
                 else None
             ),
             output_files=output_files,

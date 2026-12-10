@@ -217,6 +217,8 @@ class AnalyzeRequest(BaseModel):
     confidence_threshold: float = Field(default=DEFAULT_DETECTION_CONFIDENCE, ge=0, le=1)
     force_full_analysis: bool = False
     sample_duration: float = Field(default=60.0, gt=0, le=300)
+    wide_shots_only: bool = False
+    possession: bool = False
 
     @field_validator("youtube_url")
     @classmethod
@@ -358,6 +360,8 @@ async def analyze_video(request: Request, req: AnalyzeRequest):
                 "confidence_threshold": req.confidence_threshold,
                 "force_full_analysis": req.force_full_analysis,
                 "sample_duration": req.sample_duration,
+                "wide_shots_only": req.wide_shots_only,
+                "possession": req.possession,
             }
         )
 

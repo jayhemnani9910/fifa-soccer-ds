@@ -20,9 +20,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from src import __version__
+from src.analytics.possession import DEFAULT_HOLD_FRAMES, PossessionConfig
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
+from src.detect.shot_filter import WideShotFilter
+from src.live.possession_live import LivePossession
 from src.live.rtsp_capture import RTSPCapture
 from src.pipeline_orchestrator import WeightsNotConfiguredError, describe_weights_problem
+from src.track.ball import ball_candidates, ball_class_names
+from src.track.bytetrack_runtime import ByteTrackRuntime
+from src.track.pipeline import filter_detections
 from src.utils.api_keys import match_api_key, parse_api_keys
 from src.utils.network_security import redact_url_credentials, validate_rtsp_target
 
@@ -39,8 +45,23 @@ def _default_detector_factory() -> Any:
     return load_model(InferenceConfig(weights=weights))
 
 
+def _default_ball_detector_factory() -> Any | None:
+    """The dedicated ball model from BALL_WEIGHTS, or None to use the main model's ball."""
+    weights = os.getenv("BALL_WEIGHTS") or ""
+    if not weights:
+        return None
+    problem = describe_weights_problem(weights, "BALL_WEIGHTS")
+    if problem is not None:
+        raise WeightsNotConfiguredError(problem)
+    return load_model(InferenceConfig(weights=weights, confidence=0.1))
+
+
 class StreamRequest(BaseModel):
     rtsp_url: str = Field(min_length=1, max_length=2048)
+    possession: bool = False
+    # On-ball frames before a team gains possession; the default suits about 30 fps.
+    possession_hold_frames: int = Field(default=DEFAULT_HOLD_FRAMES, ge=1, le=1000)
+    wide_shots_only: bool = False
 
     @field_validator("rtsp_url")
     @classmethod
@@ -53,6 +74,7 @@ class StreamRequest(BaseModel):
 @dataclass(slots=True)
 class BarcaAPIServer:
     detector_factory: Callable[[], Any] = _default_detector_factory
+    ball_detector_factory: Callable[[], Any | None] = _default_ball_detector_factory
     capture_factory: Callable[[str], RTSPCapture] = RTSPCapture
     target_validator: Callable[[str], None] = validate_rtsp_target
     batch_size: int = 5
@@ -62,6 +84,10 @@ class BarcaAPIServer:
     app: FastAPI = field(init=False)
     _capture: RTSPCapture | None = field(init=False, default=None)
     _detector: Any | None = field(init=False, default=None)
+    _ball_detector: Any | None = field(init=False, default=None)
+    _tracker: ByteTrackRuntime | None = field(init=False, default=None)
+    _possession: LivePossession | None = field(init=False, default=None)
+    _possession_snapshot: dict[str, Any] | None = field(init=False, default=None)
     _inference_thread: threading.Thread | None = field(init=False, default=None)
     _stop_event: threading.Event = field(init=False, default_factory=threading.Event)
     _latest_detections: list[dict[str, Any]] = field(init=False, default_factory=list)
@@ -124,6 +150,11 @@ class BarcaAPIServer:
                     detector = await asyncio.to_thread(self.detector_factory)
                     if not callable(getattr(detector, "predict", None)):
                         raise TypeError("Configured detector does not implement predict()")
+                    ball_detector = (
+                        await asyncio.to_thread(self.ball_detector_factory)
+                        if request.possession
+                        else None
+                    )
                 except Exception as exc:
                     await asyncio.to_thread(capture.stop)
                     LOGGER.exception("Detector initialization failed")
@@ -133,6 +164,18 @@ class BarcaAPIServer:
 
                 self._capture = capture
                 self._detector = detector
+                self._ball_detector = ball_detector
+                if request.possession:
+                    self._tracker = ByteTrackRuntime(min_confidence=self.confidence)
+                    self._possession = LivePossession(
+                        PossessionConfig(hold_frames=request.possession_hold_frames),
+                        shot_filter=WideShotFilter() if request.wide_shots_only else None,
+                    )
+                else:
+                    self._tracker = None
+                    self._possession = None
+                with self._lock:
+                    self._possession_snapshot = None
                 self._last_error = None
                 self._stop_event.clear()
                 self._inference_thread = threading.Thread(
@@ -159,6 +202,17 @@ class BarcaAPIServer:
                     "timestamp": self._latest_timestamp,
                 }
             return JSONResponse(payload)
+
+        @self.app.get("/possession")
+        async def get_possession() -> JSONResponse:
+            with self._lock:
+                snapshot = self._possession_snapshot
+                enabled = self._possession is not None
+            if not enabled and snapshot is None:
+                raise HTTPException(
+                    status_code=409, detail="Start a stream with possession enabled first"
+                )
+            return JSONResponse(snapshot or {"status": "waiting_for_frames"})
 
         @self.app.get("/checkpoint")
         async def get_checkpoint() -> JSONResponse:
@@ -244,6 +298,8 @@ class BarcaAPIServer:
                 results = detector.predict(frame, conf=self.confidence, verbose=False)
                 prediction = first_prediction(results)
                 parsed = extract_detections(prediction) if prediction is not None else []
+                if self._possession is not None:
+                    self._update_possession(frame_id, frame, parsed)
                 with self._lock:
                     self._last_error = None
             except Exception:  # pragma: no cover - defensive runtime boundary
@@ -258,6 +314,28 @@ class BarcaAPIServer:
             detections.append({"frame_id": frame_id, "detections": parsed})
         return detections
 
+    def _update_possession(
+        self, frame_id: int, frame: np.ndarray, detections: list[dict[str, Any]]
+    ) -> None:
+        possession, tracker = self._possession, self._tracker
+        if possession is None or tracker is None:
+            return
+        tracklets = tracker.update(
+            frame_id, filter_detections(detections, min_confidence=self.confidence)
+        )
+        if self._ball_detector is not None:
+            ball_result = first_prediction(self._ball_detector.predict(frame, verbose=False))
+            balls = ball_candidates(
+                extract_detections(ball_result) if ball_result is not None else [],
+                ball_class_names(self._ball_detector),
+            )
+        else:
+            balls = ball_candidates(detections)
+        possession.update(frame_id, frame, tracklets.items, balls)
+        snapshot = possession.snapshot()
+        with self._lock:
+            self._possession_snapshot = snapshot
+
     def _shutdown_stream(self) -> None:
         self._stop_event.set()
         capture = self._capture
@@ -269,6 +347,10 @@ class BarcaAPIServer:
 
         self._capture = None
         self._detector = None
+        self._ball_detector = None
+        self._tracker = None
+        # The last snapshot stays readable after the stream stops.
+        self._possession = None
 
     def shutdown(self) -> None:
         """Public shutdown method for cleanup in tests."""
