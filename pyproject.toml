@@ -76,6 +76,7 @@ mlops = [
 fifa-detect = "src.detect.infer:main"
 fifa-live = "src.live.run_live:main"
 fifa-pipeline = "src.pipeline_full:main"
+fifa-train-ball = "src.detect.train_ball:main"
 fifa-train-gnn = "src.models.train_gcn:main"
 
 [tool.setuptools.packages.find]

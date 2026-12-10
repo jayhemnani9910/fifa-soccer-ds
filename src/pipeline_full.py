@@ -34,9 +34,18 @@ try:  # pragma: no cover - optional dependency
 except ImportError:
     cv2 = None
 
+from src.analytics.possession import (
+    DEFAULT_HOLD_FRAMES,
+    DEFAULT_RADIUS,
+    PlayerBox,
+    PossessionConfig,
+    PossessionTracker,
+)
 from src.detect.infer import InferenceConfig, extract_detections, first_prediction, load_model
+from src.detect.shot_filter import WideShotFilter
 from src.graph.build_graph import build_track_graph
 from src.schemas import DEFAULT_DETECTION_CONFIDENCE, validate_youtube_url
+from src.track.ball import BallTracker, ball_candidates, ball_class_names
 from src.track.bytetrack_runtime import ByteTrackRuntime, Tracklets
 from src.track.pipeline import filter_detections
 from src.utils.mlflow_helper import start_run
@@ -47,7 +56,7 @@ from src.utils.monitoring import (
     timed_processing,
     update_system_metrics,
 )
-from src.utils.overlay import draw_boxes, draw_track_ids
+from src.utils.overlay import draw_ball, draw_boxes, draw_possession_board, draw_track_ids
 
 # Tactical analytics imports
 try:
@@ -159,11 +168,26 @@ class PipelineConfig:
     # "track": it holds for the first frame and follows the camera from there.
     calibration_mode: str = "static"
 
+    # Skip close-ups, replays and crowd shots before tracking.
+    wide_shots_only: bool = False
+
+    # Possession: the nearest player to the ball, held for hold_frames frames in a row.
+    possession: bool = False
+    ball_weights: str = ""  # Dedicated ball detector; empty = the main model's ball class
+    possession_radius: float = DEFAULT_RADIUS  # Fraction of the frame height
+    possession_hold_frames: int = DEFAULT_HOLD_FRAMES
+
     def __post_init__(self) -> None:
         # Tactical analytics needs both teams on the pitch; without team
         # classification every player is skipped and the stage always raises.
         if self.enable_tactical_analytics and not self.enable_team_classification:
             raise ValueError("enable_tactical_analytics requires enable_team_classification")
+        if self.possession and not self.enable_team_classification:
+            raise ValueError("possession requires enable_team_classification")
+        if self.ball_weights and not self.possession:
+            raise ValueError("ball_weights is only used with possession")
+        if self.possession:
+            PossessionConfig(self.possession_radius, self.possession_hold_frames)
 
         unit_interval = {
             "confidence": self.confidence,
@@ -244,6 +268,8 @@ class PipelineSummary:
     avg_home_control_pct: float = 0.0
     avg_away_control_pct: float = 0.0
     team_assignments: dict = field(default_factory=dict)
+    skipped_not_wide: int = 0
+    possession: dict | None = None
 
 
 def _per_frame_transformers(
@@ -366,6 +392,174 @@ def _frame_is_safe_to_decode(frame_path: Path, config: PipelineConfig) -> bool:
     return True
 
 
+def _classify_teams(
+    track_history: list[Tracklets], frame_files: list[Path], cfg: PipelineConfig
+) -> tuple[dict[int, Any], dict[str, Any]]:
+    """Team per track from jersey colours, and the same as a JSON-ready dict."""
+    LOGGER.info("Classifying teams based on jersey colors...")
+    try:
+        all_tracklet_data: list[dict[str, Any]] = [
+            {
+                "track_id": track.track_id,
+                "bbox": track.bbox,
+                "frame_id": tracklets.frame_id,
+                "class_name": track.extras.get("class_name", ""),
+            }
+            for tracklets in track_history
+            for track in tracklets.items
+        ]
+
+        samples_by_track: dict[int, int] = {}
+        sampled_frame_ids: set[int] = set()
+        for tracklet in all_tracklet_data:
+            track_id = int(tracklet["track_id"])
+            if samples_by_track.get(track_id, 0) >= cfg.team_samples_per_track:
+                continue
+            sampled_frame_ids.add(int(tracklet["frame_id"]))
+            samples_by_track[track_id] = samples_by_track.get(track_id, 0) + 1
+
+        frame_images: dict[int, Any] = {}
+        for frame_id in sorted(sampled_frame_ids)[: cfg.max_team_sample_frames]:
+            source_frame = frame_files[frame_id] if frame_id < len(frame_files) else None
+            if source_frame is not None and cv2 is not None:
+                image = cv2.imread(source_frame.as_posix())
+                if image is not None:
+                    frame_images[frame_id] = image
+
+        team_assignments = JerseyColorClassifier().classify_tracks(
+            frame_images,
+            all_tracklet_data,
+            sample_frames=cfg.team_samples_per_track,
+        )
+    except Exception as e:
+        raise RuntimeError("Team classification failed") from e
+
+    LOGGER.info("Classified %d players into teams", len(team_assignments))
+    return team_assignments, {
+        str(ta.track_id): {
+            "team_id": ta.team_id,
+            "confidence": ta.confidence,
+            "color": ta.dominant_color,
+        }
+        for ta in team_assignments.values()
+    }
+
+
+def _team_colors(team_assignments: dict[int, Any]) -> dict[int, tuple[int, int, int]]:
+    """BGR drawing colour per team: its jersey-colour cluster centre."""
+    colors: dict[int, tuple[int, int, int]] = {}
+    for assignment in team_assignments.values():
+        if assignment.team_id in (0, 1):
+            colors.setdefault(assignment.team_id, tuple(assignment.dominant_color))
+    return colors
+
+
+def _run_possession(
+    cfg: PipelineConfig,
+    frame_files: list[Path],
+    output_dir: Path,
+    tracklets_by_frame: dict[int, Tracklets],
+    ball_detections: dict[int, list[dict[str, Any]]],
+    frame_heights: dict[int, int],
+    team_assignments: dict[int, Any],
+    ball_source: str,
+) -> dict[str, Any]:
+    """Track the ball, attribute possession per frame, and draw the possession overlays.
+
+    A frame that was not analysed (unreadable, or not a wide shot) is a gap in what we saw:
+    the ball and the possession streak are forgotten there rather than carried across it.
+    """
+    ball_tracker = BallTracker()
+    possession = PossessionTracker(
+        PossessionConfig(cfg.possession_radius, cfg.possession_hold_frames)
+    )
+    team_of = {track_id: assignment.team_id for track_id, assignment in team_assignments.items()}
+    colors = _team_colors(team_assignments)
+    counts: Counter[int | None] = Counter()
+    records: list[dict[str, Any]] = []
+    frames_not_analysed = 0
+    overlay_failures = 0
+
+    for frame_idx, frame_path in enumerate(frame_files):
+        height = frame_heights.get(frame_idx)
+        if height is None:
+            ball_tracker.reset()
+            possession.reset()
+            frames_not_analysed += 1
+            continue
+
+        tracklets = tracklets_by_frame.get(frame_idx)
+        players = [
+            PlayerBox(track.track_id, team_of.get(track.track_id, -1), track.bbox)
+            for track in (tracklets.items if tracklets else [])
+            if track.extras.get("class_name") == "person"
+        ]
+        ball = ball_tracker.update(frame_idx, ball_detections.get(frame_idx, []), height)
+        result = possession.update(frame_idx, ball.bbox, players, height)
+        counts[result.team_id] += 1
+        records.append(
+            {
+                "frame_id": frame_idx,
+                "frame_name": frame_path.name,
+                "ball": (
+                    None
+                    if ball.bbox is None
+                    else {"bbox": [round(v, 2) for v in ball.bbox], "score": ball.score}
+                ),
+                "team_id": result.team_id,
+                "player_id": result.player_id,
+            }
+        )
+
+        try:
+            frame = cv2.imread(frame_path.as_posix())
+            if frame is None:
+                raise OSError(f"could not re-read {frame_path.name}")
+            boxes = [player.bbox for player in players]
+            overlay = draw_boxes(
+                frame,
+                boxes=boxes,
+                colors=[colors.get(player.team_id, (160, 160, 160)) for player in players],
+            )
+            overlay = draw_track_ids(overlay, boxes=boxes, track_ids=[p.track_id for p in players])
+            overlay = draw_ball(overlay, list(ball_tracker.trail), ball.bbox)
+            decided = counts[0] + counts[1]
+            shares = {team: 100 * counts[team] / decided for team in (0, 1)} if decided else None
+            overlay = draw_possession_board(overlay, shares, result.team_id, colors)
+            overlay_path = output_dir / "overlays" / f"{frame_path.stem}_overlay.jpg"
+            if not cv2.imwrite(overlay_path.as_posix(), overlay):
+                raise OSError(f"could not write {overlay_path}")
+        except Exception as e:
+            LOGGER.error("Possession overlay failed for frame %s: %s", frame_path.name, e)
+            overlay_failures += 1
+
+    summary = {
+        "ball_source": ball_source,
+        **possession.summary(),
+        "frames_not_analysed": frames_not_analysed,
+        # Team ids are jersey-colour clusters: 0 is the larger cluster, not the home side.
+        "team_colors_bgr": {str(team): list(color) for team, color in sorted(colors.items())},
+    }
+    with (output_dir / "possession.json").open("w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "summary": summary,
+                "team_by_track": {
+                    str(track_id): team for track_id, team in sorted(team_of.items())
+                },
+                "frames": records,
+            },
+            f,
+            indent=2,
+        )
+    LOGGER.info(
+        "Possession: shares %s over %d known frames",
+        summary["share_pct"],
+        summary["frames_by_team"]["0"] + summary["frames_by_team"]["1"],
+    )
+    return {**summary, "overlay_failures": overlay_failures}
+
+
 @timed_processing
 def process_frames_directory(
     frames_dir: Path,
@@ -436,6 +630,19 @@ def process_frames_directory(
         LOGGER.error("Failed to initialize tracker: %s", e)
         raise RuntimeError(f"Tracker initialization failed: {e}") from e
 
+    ball_detector = None
+    ball_names = frozenset[str]()
+    if cfg.ball_weights:
+        LOGGER.info("Loading ball model: %s", cfg.ball_weights)
+        try:
+            ball_detector = load_model(
+                InferenceConfig(weights=cfg.ball_weights, device=cfg.device, confidence=0.1)
+            )
+            ball_names = ball_class_names(ball_detector)
+        except Exception as e:
+            raise RuntimeError("Ball model loading failed") from e
+    shot_filter = WideShotFilter() if cfg.wide_shots_only else None
+
     # Collect all frame files with validation
     frame_files = _discover_frame_files(frames_dir)
     if not frame_files:
@@ -460,6 +667,9 @@ def process_frames_directory(
     failed_frame_indices: set[int] = set()
     frames_reached = 0
     interrupted = False
+    not_wide_indices: set[int] = set()
+    ball_detections: dict[int, list[dict[str, Any]]] = {}
+    frame_heights: dict[int, int] = {}
 
     for frame_idx, frame_path in enumerate(frame_files):
         if shutdown_requested:
@@ -529,6 +739,35 @@ def process_frames_directory(
             LOGGER.error("Failed to save detections for frame %s: %s", frame_path.name, e)
             raise RuntimeError(f"Failed to persist detections for {frame_path.name}") from e
 
+        if shot_filter is not None:
+            players = [
+                d["bbox"]
+                for d in detections
+                if d.get("class_name") == "person" and (d.get("confidence") or 0) >= 0.25
+            ]
+            shot = shot_filter.check(frame, players)
+            if not shot.is_wide:
+                LOGGER.debug("Skipping frame %s: %s", frame_path.name, shot.reason)
+                not_wide_indices.add(frame_idx)
+                continue
+
+        if cfg.possession:
+            frame_heights[frame_idx] = frame.shape[0]
+            if ball_detector is not None:
+                try:
+                    ball_result = first_prediction(ball_detector.predict(frame, verbose=False))
+                    ball_detections[frame_idx] = ball_candidates(
+                        extract_detections(ball_result) if ball_result is not None else [],
+                        ball_names,
+                    )
+                except Exception as e:
+                    LOGGER.error("Ball detection failed for frame %s: %s", frame_path.name, e)
+                    detection_failures += 1
+                    failed_frame_indices.add(frame_idx)
+                    ball_detections[frame_idx] = []
+            else:
+                ball_detections[frame_idx] = ball_candidates(detections)
+
         # Tracking with error handling
         try:
             filtered = filter_detections(
@@ -582,8 +821,9 @@ def process_frames_directory(
             LOGGER.error("Failed to save tracks for frame %s: %s", frame_path.name, e)
             raise RuntimeError(f"Failed to persist tracks for {frame_path.name}") from e
 
-        # Visualization with error handling
-        if tracklets.items:
+        # Visualization with error handling. With possession on, overlays are drawn after
+        # team classification so boxes can carry team colours.
+        if tracklets.items and not cfg.possession:
             try:
                 boxes = [track.bbox for track in tracklets.items]
                 labels = [str(track.extras.get("class_name", "")) for track in tracklets.items]
@@ -615,9 +855,34 @@ def process_frames_directory(
             overlay_failures,
         )
 
+    if shot_filter is not None and len(not_wide_indices) == processed_frames:
+        raise RuntimeError("No wide shots found: every readable frame was a close-up or cutaway")
+
+    # ===== TEAM CLASSIFICATION =====
+    team_assignments: dict[int, Any] = {}
+    team_assignments_dict: dict[str, Any] = {}
+    if (cfg.enable_tactical_analytics or cfg.possession) and not TACTICAL_AVAILABLE:
+        raise RuntimeError("Team classification requested but dependencies are unavailable")
+    if (cfg.enable_tactical_analytics or cfg.possession) and cfg.enable_team_classification:
+        team_assignments, team_assignments_dict = _classify_teams(track_history, frame_files, cfg)
+
+    # ===== POSSESSION =====
+    possession_summary = None
+    if cfg.possession:
+        possession_summary = _run_possession(
+            cfg,
+            frame_files[:frames_reached],
+            output_dir,
+            {tracklets.frame_id: tracklets for tracklets in track_history},
+            ball_detections,
+            frame_heights,
+            team_assignments,
+            ball_source=cfg.ball_weights or f"{cfg.weights} (sports ball class)",
+        )
+        overlay_failures += possession_summary.pop("overlay_failures")
+
     # ===== TACTICAL ANALYTICS =====
     tactical_results = []
-    team_assignments_dict = {}
     avg_home_control = 0.0
     avg_away_control = 0.0
 
@@ -645,70 +910,6 @@ def process_frames_directory(
                 grid_shape=cfg.tactical_grid_shape,
             )
             tactical_analyzer = TacticalAnalyzer(config=tactical_config)
-
-            # Team classification if enabled
-            if cfg.enable_team_classification:
-                LOGGER.info("Classifying teams based on jersey colors...")
-                try:
-                    team_classifier = JerseyColorClassifier()
-
-                    # Collect tracklet data for classification
-                    all_tracklet_data: list[dict[str, Any]] = []
-
-                    for tracklets in track_history:
-                        frame_id = tracklets.frame_id
-                        for track in tracklets.items:
-                            all_tracklet_data.append(
-                                {
-                                    "track_id": track.track_id,
-                                    "bbox": track.bbox,
-                                    "frame_id": frame_id,
-                                    "class_name": track.extras.get("class_name", ""),
-                                }
-                            )
-
-                    samples_by_track: dict[int, int] = {}
-                    sampled_frame_ids: set[int] = set()
-                    for tracklet in all_tracklet_data:
-                        track_id = int(tracklet["track_id"])
-                        if samples_by_track.get(track_id, 0) >= cfg.team_samples_per_track:
-                            continue
-                        sampled_frame_ids.add(int(tracklet["frame_id"]))
-                        samples_by_track[track_id] = samples_by_track.get(track_id, 0) + 1
-
-                    frame_images: dict[int, Any] = {}
-                    for frame_id in sorted(sampled_frame_ids)[: cfg.max_team_sample_frames]:
-                        source_frame = (
-                            frame_files[frame_id] if frame_id < len(frame_files) else None
-                        )
-                        if source_frame is not None and cv2 is not None:
-                            image = cv2.imread(source_frame.as_posix())
-                            if image is not None:
-                                frame_images[frame_id] = image
-
-                    # Run classification
-                    team_assignments = team_classifier.classify_tracks(
-                        frame_images,
-                        all_tracklet_data,
-                        sample_frames=cfg.team_samples_per_track,
-                    )
-
-                    # Convert to dict for serialization
-                    team_assignments_dict = {
-                        str(ta.track_id): {
-                            "team_id": ta.team_id,
-                            "confidence": ta.confidence,
-                            "color": ta.dominant_color,
-                        }
-                        for ta in team_assignments.values()
-                    }
-
-                    LOGGER.info("Classified %d players into teams", len(team_assignments))
-
-                except Exception as e:
-                    raise RuntimeError("Team classification failed") from e
-            else:
-                team_assignments = {}
 
             # Compute tactical analytics for each frame
             off_pitch_positions = 0
@@ -823,9 +1024,6 @@ def process_frames_directory(
             LOGGER.error("Tactical analytics failed: %s", e)
             raise RuntimeError("Tactical analytics failed") from e
 
-    elif cfg.enable_tactical_analytics and not TACTICAL_AVAILABLE:
-        raise RuntimeError("Tactical analytics requested but dependencies are unavailable")
-
     # Build final graph
     LOGGER.info("Building spatial-temporal graph...")
     try:
@@ -906,6 +1104,8 @@ def process_frames_directory(
         avg_home_control_pct=avg_home_control,
         avg_away_control_pct=avg_away_control,
         team_assignments=team_assignments_dict,
+        skipped_not_wide=len(not_wide_indices),
+        possession=possession_summary,
     )
 
     # Save summary
@@ -934,6 +1134,7 @@ def process_frames_directory(
             "unique_track_ids": summary.unique_track_ids,
             "num_unique_tracks": len(summary.unique_track_ids),
             "track_quality": summary.track_quality,
+            "skipped_not_wide": summary.skipped_not_wide if cfg.wide_shots_only else None,
             "graph_nodes": summary.graph_nodes,
             "graph_edges": summary.graph_edges,
             "output_dir": summary.output_dir,
@@ -945,8 +1146,13 @@ def process_frames_directory(
                 "max_age": cfg.max_age,
                 "graph_window": cfg.graph_window,
                 "graph_distance_threshold": cfg.graph_distance_threshold,
+                "wide_shots_only": cfg.wide_shots_only,
+                "possession": cfg.possession,
+                "ball_weights": cfg.ball_weights or None,
             },
         }
+        if summary.possession is not None:
+            summary_data["possession"] = summary.possession
 
         # Add tactical analytics summary if enabled
         if summary.tactical_enabled:
@@ -1179,11 +1385,21 @@ def process_youtube_video(
                     if pipeline_summary.tactical_enabled
                     else None
                 ),
-                "capabilities": {
-                    "event_detection": "not_implemented",
-                    "player_statistics": "not_implemented",
-                    "team_possession_ppda_field_tilt": "not_implemented",
-                },
+                "possession": pipeline_summary.possession,
+                "capabilities": (
+                    {
+                        "event_detection": "not_implemented",
+                        "player_statistics": "not_implemented",
+                        "possession": "measured",
+                        "ppda_field_tilt": "not_implemented",
+                    }
+                    if pipeline_summary.possession is not None
+                    else {
+                        "event_detection": "not_implemented",
+                        "player_statistics": "not_implemented",
+                        "team_possession_ppda_field_tilt": "not_implemented",
+                    }
+                ),
                 "figures": {
                     "detection_visualizations": str(output_dir / "soccer_analysis" / "overlays"),
                     "graphs": str(output_dir / "soccer_analysis" / "graphs"),
@@ -1333,12 +1549,32 @@ def _calculate_team_metrics(pipeline_summary: PipelineSummary) -> dict:
         "status": "tracking_summary_only",
         "total_detections": pipeline_summary.total_detections,
         "active_track_ids": len(pipeline_summary.unique_track_ids),
-        "limitations": "PPDA, field tilt, and possession are not computed.",
+        "limitations": (
+            "PPDA and field tilt are not computed; possession is under 'possession'."
+            if pipeline_summary.possession is not None
+            else "PPDA, field tilt, and possession are not computed."
+        ),
     }
 
 
 def _generate_tactical_report(pipeline_summary: PipelineSummary) -> str:
     """Generate tactical analysis report."""
+    possession = pipeline_summary.possession
+    if possession is not None:
+        possession_section = f"""
+## Possession
+- **Ball source**: {possession["ball_source"]}
+- **Share of known frames (team 0 / team 1)**: {possession["share_pct"]}
+- **Frames with a ball / known possession / unknown**: {possession["frames_with_ball"]} / \
+{possession["frames_by_team"]["0"] + possession["frames_by_team"]["1"]} / {possession["frames_unknown"]}
+- Teams are jersey-colour clusters (0 is the larger one), not verified home and away sides.
+"""
+        not_computed = "Event statistics, field tilt, PPDA, and player impact are not computed."
+    else:
+        possession_section = ""
+        not_computed = (
+            "Event statistics, possession, field tilt, PPDA, and player impact are not computed."
+        )
     report = f"""# Soccer Video Processing Report
 
 ## Match Summary
@@ -1350,10 +1586,10 @@ This run processed {pipeline_summary.total_frames} frames with {pipeline_summary
 - **Graph Nodes**: {pipeline_summary.graph_nodes}
 - **Graph Edges**: {pipeline_summary.graph_edges}
 - **Detection Rate**: {pipeline_summary.total_detections / pipeline_summary.total_frames:.1f} per frame
-
+{possession_section}
 ## Limitations
 - Tracker IDs are not verified player identities and can fragment or switch.
-- Event statistics, possession, field tilt, PPDA, and player impact are not computed.
+- {not_computed}
 - Graph counts describe generated spatial-temporal structure; they are not tactical conclusions.
 
 ---
@@ -1481,6 +1717,33 @@ def main() -> None:
             ),
         )
         parser.add_argument(
+            "--wide-shots-only",
+            action="store_true",
+            help="Skip frames that are not wide shots (close-ups, replays, crowd)",
+        )
+        parser.add_argument(
+            "--possession",
+            action="store_true",
+            help="Track the ball and attribute possession to the two jersey-colour teams",
+        )
+        parser.add_argument(
+            "--ball-weights",
+            default="",
+            help="Dedicated ball detector (fifa-train-ball); empty = the main model's ball class",
+        )
+        parser.add_argument(
+            "--possession-radius",
+            type=float,
+            default=DEFAULT_RADIUS,
+            help="Max player-to-ball distance as a fraction of frame height (45 px at 720p)",
+        )
+        parser.add_argument(
+            "--possession-hold-frames",
+            type=int,
+            default=DEFAULT_HOLD_FRAMES,
+            help="On-ball frames, without the other side touching it, before a team gains it",
+        )
+        parser.add_argument(
             "--log-level",
             type=str,
             default="INFO",
@@ -1514,6 +1777,11 @@ def main() -> None:
             enable_tactical_analytics=args.enable_tactical_analytics,
             calibration_path=args.calibration_path,
             calibration_mode=args.calibration_mode,
+            wide_shots_only=args.wide_shots_only,
+            possession=args.possession,
+            ball_weights=args.ball_weights,
+            possession_radius=args.possession_radius,
+            possession_hold_frames=args.possession_hold_frames,
         )
 
         # Process based on input mode
@@ -1568,6 +1836,8 @@ def main() -> None:
                 print(f"Track IDs: {summary.unique_track_ids}")
                 print(f"Graph nodes: {summary.graph_nodes}")
                 print(f"Graph edges: {summary.graph_edges}")
+                if summary.possession is not None:
+                    print(f"Possession share %: {summary.possession['share_pct']}")
                 print(f"Output: {summary.output_dir}")
                 print("=" * 60)
             except Exception as e:
