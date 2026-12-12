@@ -19,7 +19,7 @@ dependencies = [
   "fastapi==0.165.2",
   # Pinned directly: the PyTorch CPU index CI installs torch from stops at filelock 4.2.4,
   # which has known advisories fixed in 4.3.0.
-  "filelock==4.3.3",
+  "filelock==4.4.1",
   "numpy==2.5.5",
   "opencv-python==5.1.0.95",
   "Pillow==13.0.0",
