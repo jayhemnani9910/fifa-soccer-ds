@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==84.2.1", "wheel==0.47.0"]
+requires = ["setuptools==84.2.1", "wheel==0.48.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -47,7 +47,7 @@ audio = [
 ]
 data = [
   "av==19.0.2",
-  "cryptography==50.0.2",
+  "cryptography==51.0.1",
   "kaggle==2.2.5",
 ]
 dev = [
@@ -65,11 +65,11 @@ dev = [
 ]
 export = [
   "onnx==1.23.2",
-  "onnxruntime-gpu==1.26.0",
+  "onnxruntime-gpu==1.32.0",
 ]
 mlops = [
-  "cryptography==50.0.2",
-  "mlflow==3.18.0",
+  "cryptography==51.0.1",
+  "mlflow==3.18.1",
 ]
 
 [project.scripts]
