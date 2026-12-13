@@ -58,10 +58,14 @@ def draw_track_ids(
             continue
         x1, y1, x2, y2 = map(int, box[:4])
         label = f"ID {track_id}"
+        (_, text_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        y = y1 - 5 - text_height - baseline - 4
+        if y - text_height < 0:
+            y = y1 + text_height + baseline + 4
         cv2.putText(
             output,
             label,
-            (x1, max(0, y1 - 10)),
+            (x1, y),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
             (255, 255, 0),
